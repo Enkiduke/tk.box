@@ -69,7 +69,9 @@ export async function buildApp(config: Config, db: Db, vault: Vault, plex: PlexA
   const budget = new EncoderBudget(() => settings.get().maxConcurrentCpuVideoTranscodes);
   const localMedia = new LocalMedia(config.localMedia), subtitles = new SubtitleService(plex, config.FFMPEG_PATH, config.CACHE_DIR, localMedia);
   await app.register(cookie);
-  await app.register(rateLimit, {max: 120, timeWindow: 60000, errorResponseBuilder: (_req, {statusCode, ttl}) => {
+  // Each route has its own 120-a-minute bucket per client, so one busy page (the artwork editor, the home shelves,
+  // activity polling) cannot use up every other route. Unmatched URLs share one bucket.
+  await app.register(rateLimit, {max: 120, timeWindow: 60000, keyGenerator: req => `${req.ip} ${req.routeOptions.url ?? '*'}`, errorResponseBuilder: (_req, {statusCode, ttl}) => {
     const seconds = Math.max(1, Math.ceil(ttl / 1000));
     return new AppError('RATE_LIMITED', `Too many requests. Try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`, statusCode, true);
   }});
