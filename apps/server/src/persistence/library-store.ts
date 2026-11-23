@@ -232,6 +232,8 @@ export class LibraryStore {
     prepared(this.db, 'UPDATE library_titles SET tvdb_id = COALESCE(?, tvdb_id), imdb_id = COALESCE(?, imdb_id), title = ?, year = ?, aliases = ?, released = ?, runtime = COALESCE(?, runtime), refreshed_at = ? WHERE id = ?')
       .run(facts.tvdbId ?? null, facts.imdbId ?? null, facts.title, facts.year ?? null, JSON.stringify(facts.aliases), JSON.stringify(facts.released), facts.runtime ?? null, this.now(), id);
   }
+  // A refresh TMDB couldn't answer (the title is gone there): the sweep waits its usual interval before asking again.
+  refreshTried(id: number) { prepared(this.db, 'UPDATE library_titles SET refreshed_at = ? WHERE id = ?').run(this.now(), id); }
   setMonitor(id: number, monitor: Monitor) { prepared(this.db, 'UPDATE library_titles SET monitor = ? WHERE id = ?').run(monitor, id); }
   // The Monitored switch. Off keeps the follow mode it had; on gives it back (`fallback` when it never had one).
   unfollow(id: number) {

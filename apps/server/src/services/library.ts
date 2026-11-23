@@ -1680,7 +1680,15 @@ export class Library {
         if (releaseChanged(title.released, facts.released)) this.searchAfresh(title.id);
       }
     }
-    catch (e) { return fail(errorText(e), e instanceof AppError && e.code === 'NOT_FOUND'); }
+    catch (e) {
+      if (!(e instanceof AppError && e.code === 'NOT_FOUND')) return fail(errorText(e));
+      // Gone from TMDB (deleted or merged there): one alert, kept open, and the sweep asks again at its usual interval
+      // rather than failing every 30 minutes.
+      this.store.refreshTried(title.id);
+      this.alert(`library.tmdb-gone.${title.id}`, `TMDB no longer has ${title.title}${title.year ? ` (${title.year})` : ''}`, errorText(e));
+      return done();
+    }
+    this.resolve(`library.tmdb-gone.${title.id}`);
     return done();
   }
 }
