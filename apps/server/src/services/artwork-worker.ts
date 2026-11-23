@@ -41,17 +41,30 @@ export class ArtworkWorker {
   close() { clearTimeout(this.idle); this.stop(); }
   private touch() { clearTimeout(this.idle); this.idle = setTimeout(() => this.stop(), IDLE_MS); this.idle.unref(); }
   private stop() {
-    const child = this.child; this.child = undefined; this.fingerprint = '';
-    if (child) { child.stdin.end(); setTimeout(() => child.kill(), 5000).unref(); }
+    const child = this.child; this.child = undefined; this.starting = undefined; this.fingerprint = '';
+    if (child) ArtworkWorker.end(child);
   }
-  private async ready(run: ArtworkRun) {
+  private static end(child: ChildProcessWithoutNullStreams) { child.stdin.end(); setTimeout(() => child.kill(), 5000).unref(); }
+  // One start at a time: the editor's first requests arrive together, and each used to start (and then lose track of) its
+  // own Python process. `starting` is set before anything is awaited, so they all wait for the same one.
+  private ready(run: ArtworkRun): Promise<ChildProcessWithoutNullStreams> {
     const secrets = this.engine.secrets(), fingerprint = createHash('sha256').update(JSON.stringify([run.token, secrets])).digest('hex');
-    if (this.child && this.fingerprint === fingerprint) return this.child;
+    if (this.child && this.fingerprint === fingerprint) return Promise.resolve(this.child);
     if (this.starting && this.fingerprint === fingerprint) return this.starting;
     this.stop(); this.fingerprint = fingerprint;
+    const starting: Promise<ChildProcessWithoutNullStreams> = this.launch(run, secrets).then(child => {
+      // Stopped or replaced (new credentials) while it was starting: it isn't the worker any more.
+      if (this.starting !== starting) { ArtworkWorker.end(child); throw new AppError('ARTWORK_WORKER_STOPPED', 'The artwork engine stopped. Try again.', 503); }
+      this.child = child; this.starting = undefined;
+      return child;
+    }, (e: unknown) => { if (this.starting === starting) { this.starting = undefined; this.fingerprint = ''; } throw e; });
+    this.starting = starting;
+    return starting;
+  }
+  private async launch(run: ArtworkRun, secrets: ReturnType<ArtworkEngine['secrets']>) {
     const status = await this.engine.status();
     if (!status.ready) throw new AppError('ARTWORK_ENGINE_UNAVAILABLE', `Artwork engine unavailable. ${status.error}`, 503);
-    this.starting = new Promise<ChildProcessWithoutNullStreams>((resolve, reject) => {
+    return new Promise<ChildProcessWithoutNullStreams>((resolve, reject) => {
       const config = this.engine.refreshConfig(run.libraries);
       const child = spawn(this.engine.paths.python, [this.engine.paths.script, config, '--worker'], { cwd: this.engine.workDir, env: childEnv(run, secrets), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       let started = false;
@@ -75,7 +88,5 @@ export class ArtworkWorker {
         for (const [id, waiting] of this.pending) { if (waiting.child !== child) continue; this.pending.delete(id); clearTimeout(waiting.timer); waiting.reject(new AppError('ARTWORK_WORKER_STOPPED', 'The artwork engine stopped. Try again.', 503)); }
       });
     });
-    try { this.child = await this.starting; return this.child; }
-    finally { this.starting = undefined; }
   }
 }

@@ -129,7 +129,10 @@ export function registerArtwork(app:FastifyInstance,store:ArtworkStore,engine:Ar
 
   // Titles: each title's asset folder, its candidates and what the providers offer.
   app.get('/api/v1/admin/artwork/titles',async request=>{z.object({}).strict().parse(request.query);return {titles:await files.titles(),...await files.state(store.settings().upload)};});
-  app.get('/api/v1/admin/artwork/titles/find',async request=>{const {ratingKey}=z.object({ratingKey:z.string().regex(/^\d{1,10}$/)}).strict().parse(request.query);return files.find(ratingKey);});
+  // Edit artwork from a title asks this first, without the Admin page that would have started the worker: start it now, so
+  // the editor's previews and thumbnails don't wait for Python to load.
+  app.get('/api/v1/admin/artwork/titles/find',async request=>{const {ratingKey}=z.object({ratingKey:z.string().regex(/^\d{1,10}$/)}).strict().parse(request.query);
+    worker.warm(runOf(viewer(request).grant));return files.find(ratingKey);});
   app.get('/api/v1/admin/artwork/title',async request=>{const {id}=z.object({id:rel}).strict().parse(request.query);return files.detail(id);});
   // A streaming, chart, custom or curated collection's generated background (drawn first if needed); null for other titles.
   app.get('/api/v1/admin/artwork/title/background',async request=>{
