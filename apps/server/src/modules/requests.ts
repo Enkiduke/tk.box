@@ -32,6 +32,7 @@ export function followLibrary(bus: Pick<EventBus, 'on'>, requests: Requests) {
     if (change === 'removed') { if (by === 'cleanup') requests.removedByCleanup([{ kind, tmdb: tmdbId }]); else requests.removedFromLibrary([{ kind, tmdb: tmdbId }]); }
     requests.titleChanged(kind, tmdbId);
   });
+  bus.on('library.show.matched', ({ tmdbId }) => requests.titleChanged('show', tmdbId));
 }
 const siteInput = z.object({ expectedRevision: z.number().int().nonnegative(), port: z.number().int().nullable(), publicUrl: z.string().trim().max(300).nullable() }).strict();
 

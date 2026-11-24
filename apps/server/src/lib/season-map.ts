@@ -12,6 +12,18 @@ export function cleanSeasonMap(seasons: Readonly<Record<string, number>> | undef
   return entries.some(([s, t]) => Number(s) !== t) ? Object.fromEntries(entries.sort((a, b) => Number(a[0]) - Number(b[0]))) : undefined;
 }
 
+// A series season another show is already matched to (Dahmer picked as Monster season 3, which is Ed Gein's): Plex's
+// copy of that season would count as both shows'. `seasons` is the dialog's whole map (every TMDB season of the show);
+// a show matched to the whole series (no map) is left out, as its seasons aren't known here.
+export function seasonClash(seasons: Readonly<Record<string, number>>, others: readonly Pick<ShowMatch, 'tmdbId' | 'series' | 'seasons'>[]) {
+  const mine = new Set(Object.values(seasons));
+  for (const other of others) {
+    const season = Object.values(other.seasons ?? {}).find(t => mine.has(t));
+    if (season !== undefined) return { other, season };
+  }
+  return undefined;
+}
+
 // The series' season for a TMDB season; one the map doesn't name keeps its number.
 export const tvdbSeasonOf = (seasons: SeasonMap | undefined, season: number) => seasons?.[String(season)] ?? season;
 

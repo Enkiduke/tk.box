@@ -360,7 +360,7 @@ function App() {
     {me&&dialog&&<DialogNavContext.Provider value={dialogs.nav}>{dialog.type==='library'
       ?<Details id={dialog.id} onClose={closeDialog} onOpen={openItem} onOpenRelated={openRelated} onPlay={play} busy={busy} error={error} admin={me.role==='admin'}/>
       :<Suspense fallback={null}>{dialog.type==='title'
-        ?<ExploreDialog key={dialog.item.key} item={dialog.item} admin={admin} onClose={closeDialog} onOpen={openItem} onOpenRelated={openRelated}/>
+        ?<ExploreDialog key={dialog.item.key} item={dialog.item} admin={admin} canMatch onClose={closeDialog} onOpen={openItem} onOpenRelated={openRelated}/>
         :<PersonDialog key={dialog.person.id??dialog.person.name} person={dialog.person} onClose={closeDialog} onOpenRelated={openRelated}/>}</Suspense>}
     </DialogNavContext.Provider>}
     {artwork&&<Suspense fallback={null}><TitleArtwork key={artwork} ratingKey={artwork} onClose={()=>setArtwork(undefined)}/></Suspense>}

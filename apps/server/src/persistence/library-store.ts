@@ -311,6 +311,11 @@ export class LibraryStore {
     const seasons = json<SeasonMap | undefined>(r.seasons, undefined);
     return { tmdbId: r.tmdb_id, tvdbId: r.tvdb_id, series: { title: r.series_title, ...opt('year', r.series_year) }, ...(seasons ? { seasons } : {}), at: r.at, by: r.by };
   }
+  // Every other show matched to this TVDB series.
+  showMatchesFor(tvdbId: number, except: number): ShowMatch[] {
+    const rows = prepared(this.db, 'SELECT tmdb_id FROM show_matches WHERE tvdb_id = ? AND tmdb_id != ? ORDER BY tmdb_id').all(tvdbId, except) as { tmdb_id: number }[];
+    return rows.flatMap(r => { const m = this.showMatch(r.tmdb_id); return m ? [m] : []; });
+  }
   setShowMatch(m: Omit<ShowMatch, 'at'>) {
     this.db.transaction(() => {
       prepared(this.db, `INSERT INTO show_matches(tmdb_id, tvdb_id, series_title, series_year, seasons, at, by) VALUES(?, ?, ?, ?, ?, ?, ?)

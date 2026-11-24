@@ -44,6 +44,8 @@ export type BusEvents = {
   // `resurfaced`: an early copy became a real one, and the movie is back at the top of Recently Added.
   'library.title.upgraded': { kind: 'movie' | 'show'; tmdbId: number; title: string; ratingKey: string; section?: string; resurfaced: boolean };
   'library.title.changed': { titleId: number; kind: 'movie' | 'show'; tmdbId: number; change: TitleChange; by?: string; paths?: string[] };
+  // A show's TVDB match was saved (Match), whether or not the library has the show: what Plex counts as it changed.
+  'library.show.matched': { tmdbId: number };
   // A collections run wants these movies (seasonal downloads): the library adds those it lacks, and
   // deletes those in `removeIds` that it added for collections and nobody has requested or kept since.
   'collections.acquire': { tmdbIds: number[]; removeIds: number[] };

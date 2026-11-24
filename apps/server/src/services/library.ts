@@ -9,7 +9,7 @@ import { seedingDecision, seedingRule } from '../lib/seeding.js';
 import { bettersLibrary, compareDecisions, decide, fewSeeders, pick,type Decision, type EpisodeWant, type LibraryFile, type PickContext } from '../lib/pick-rules.js';
 import { EARLY_COPIES, rank } from '../lib/quality.js';
 import { imdbNumber, inShowNumbering, normaliseTitle, parseRelease, type ParsedRelease, type ShowSeries, type ShowTitle } from '../lib/release-name.js';
-import { cleanSeasonMap, tmdbSeasonOf, tvdbSeasonOf, type ShowMatch } from '../lib/season-map.js';
+import { cleanSeasonMap, seasonClash, tmdbSeasonOf, tvdbSeasonOf, type ShowMatch } from '../lib/season-map.js';
 import { done, fail, retry, type Outcome, type QueueApi, type QueueItem, type HandlerContext } from './queue.js';
 import { beforeCinemas, episodeAiredAt, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
   showScopes, type EpisodeFact, type ShowScope, type Wanted } from './wanted.js';
@@ -287,11 +287,18 @@ export class Library {
   // the Plex index reads its episodes again. Files already imported keep their names.
   async matchShow(input: Omit<ShowMatch, 'at'>) {
     requireWritable();
+    const clash = seasonClash(input.seasons ?? {}, this.store.showMatchesFor(input.tvdbId, input.tmdbId));
+    if (clash) {
+      const other = this.store.titleByTmdb('show', clash.other.tmdbId)?.title ?? `TMDB ${clash.other.tmdbId}`;
+      throw new AppError('MATCH_TAKEN', `${input.series.title} season ${clash.season} is already ${other}. Pick another season.`, 409);
+    }
     const seasons = cleanSeasonMap(input.seasons);
     this.store.setShowMatch({ tmdbId: input.tmdbId, tvdbId: input.tvdbId, series: input.series, ...(seasons ? { seasons } : {}), by: input.by });
     this.deps.log('library: show matched', { tmdb: input.tmdbId, tvdb: input.tvdbId, seasons: seasons ?? null, by: input.by });
     const title = this.store.titleByTmdb('show', input.tmdbId);
     if (title) { const fresh = await this.refreshShow(title.id); this.changed(fresh, 'monitor', { by: input.by }); }
+    // What Plex counts as this show changes with it, whether or not the library has it (Requests and Explore hear).
+    this.deps.emit('library.show.matched', { tmdbId: input.tmdbId });
     return this.store.showMatch(input.tmdbId)!;
   }
 
