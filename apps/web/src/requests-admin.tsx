@@ -55,8 +55,8 @@ function RequestList() {
       <div className="button-row requests-pager"><span className="muted small">{list.data.total} in all</span>
         <button disabled={page<=1} onClick={()=>setPage(p=>p-1)}>Previous</button><button disabled={!list.data.hasMore} onClick={()=>setPage(p=>p+1)}>Next</button></div>
     </>}
-    {matching&&<ShowMatchDialog tmdbId={matching.tmdbId} title={matching.title} saveLabel="Match and retry" onClose={()=>setMatching(undefined)}
-      after={async()=>{await api(`/admin/requests/${matching.id}/retry`,'POST');}}/>}
+    {matching&&<ShowMatchDialog tmdbId={matching.tmdbId} title={matching.title} saveLabel={matching.needsMatch?'Match and retry':'Save'} onClose={()=>setMatching(undefined)}
+      after={matching.needsMatch?async()=>{await api(`/admin/requests/${matching.id}/retry`,'POST');}:undefined}/>}
   </Card>;
 }
 
@@ -81,10 +81,10 @@ function RequestRow({item,busy,act,match}:{item:RequestItem;busy:boolean;act:(it
       {item.error&&<small className="danger">{item.error}</small>}
       {item.status==='removed'&&item.removedBy&&<small>{removedBy[item.removedBy]}</small>}
     </div>
-    {item.status!=='removed'&&<div className="button-row request-actions">
-      {item.needsMatch&&<button className="primary" aria-label={`Match ${item.title} to a TVDB series`} disabled={busy} onClick={match}>Match</button>}
+    {(item.status!=='removed'||item.matched)&&<div className="button-row request-actions">
+      {(item.needsMatch||item.matched)&&<button className={item.needsMatch?'primary':undefined} aria-label={`Match ${item.title} to a TVDB series`} disabled={busy} onClick={match}>Match</button>}
       {item.status==='failed'&&!item.needsMatch&&<button aria-label={`Retry ${item.title}`} disabled={busy} onClick={()=>act(item,'retry')}>Retry</button>}
-      <button aria-label={`Remove ${item.title}`} disabled={busy} onClick={()=>act(item,'remove')}>Remove</button>
+      {item.status!=='removed'&&<button aria-label={`Remove ${item.title}`} disabled={busy} onClick={()=>act(item,'remove')}>Remove</button>}
     </div>}
   </li>;
 }

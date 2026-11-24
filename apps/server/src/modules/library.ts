@@ -142,6 +142,8 @@ export const libraryModule = defineModule({
         unmonitor: library.unmonitor.bind(library), unmonitorSeasons: library.unmonitorSeasons.bind(library),
         // A request's timing, and its Advanced profiles.
         progress: library.progress.bind(library), profiles: library.profiles.bind(library),
+        // Admin › Requests offers Match on shows that have one.
+        matched: library.matched.bind(library),
         keep: library.keep.bind(library),
         forget: library.forget.bind(library),
         // The requests module's reads, for Admin › Manage's Source column and each title's Requests tab.

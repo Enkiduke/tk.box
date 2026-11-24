@@ -283,16 +283,20 @@ export class Library {
         return { season, episodes: own.length, ...(firstAired ? { firstAired } : {}) };
       }) };
   }
+  // The show has a saved match (Admin › Requests offers Match again for it).
+  matched(tmdbId: number) { return !!this.store.showMatch(tmdbId); }
   // Files a show under a TVDB series. A show the library has takes the series' TVDB id and is read from TMDB again, and
   // the Plex index reads its episodes again. Files already imported keep their names.
   async matchShow(input: Omit<ShowMatch, 'at'>) {
     requireWritable();
-    const clash = seasonClash(input.seasons ?? {}, this.store.showMatchesFor(input.tvdbId, input.tmdbId));
+    const others = this.store.showMatchesFor(input.tvdbId, input.tmdbId), clash = seasonClash(input.seasons ?? {}, others);
     if (clash) {
       const other = this.store.titleByTmdb('show', clash.other.tmdbId)?.title ?? `TMDB ${clash.other.tmdbId}`;
       throw new AppError('MATCH_TAKEN', `${input.series.title} season ${clash.season} is already ${other}. Pick another season.`, 409);
     }
-    const seasons = cleanSeasonMap(input.seasons);
+    // A series other shows are matched to keeps the whole map, even one that changes nothing (Dahmer is Monster season
+    // 1): without it the show would be the whole series, and Plex's copies of the others' seasons would count as its.
+    const seasons = cleanSeasonMap(input.seasons) ?? (others.length && input.seasons && Object.keys(input.seasons).length ? { ...input.seasons } : undefined);
     this.store.setShowMatch({ tmdbId: input.tmdbId, tvdbId: input.tvdbId, series: input.series, ...(seasons ? { seasons } : {}), by: input.by });
     this.deps.log('library: show matched', { tmdb: input.tmdbId, tvdb: input.tvdbId, seasons: seasons ?? null, by: input.by });
     const title = this.store.titleByTmdb('show', input.tmdbId);

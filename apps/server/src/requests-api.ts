@@ -14,7 +14,7 @@ const override = { profileId: z.number().int().positive().optional(), rootFolder
 
 // Requests: any viewer may request, see everyone's (not removed ones) and cancel their own; Admin › Requests lists, removes and retries every one,
 // and sets their defaults. Only administrators may pick a profile (4K is a profile), folder or tags.
-export function registerRequests(app: FastifyInstance, store: RequestStore, requests: Requests, library: Pick<RequestsLibrary, 'profiles'>) {
+export function registerRequests(app: FastifyInstance, store: RequestStore, requests: Requests, library: Pick<RequestsLibrary, 'profiles'> & { matched?(tmdbId: number): boolean }) {
   app.post('/api/v1/requests', { config: { access: 'viewer', rateLimit: { max: 20, timeWindow: 60000 } } }, async request => {
     const input = z.object({ kind, tmdb: z.number().int().positive(), seasons: z.array(z.number().int().positive()).min(1).max(100).optional(), ...override }).strict().parse(request.body);
     const { kind: media, tmdb, seasons, profileId, rootFolder, tags, keep } = input, earlyCopies = media === 'movie' && !!input.earlyCopies;
@@ -53,7 +53,8 @@ export function registerRequests(app: FastifyInstance, store: RequestStore, requ
     const q = z.object({ status: z.enum(requestStatuses).optional(), kind: kind.optional(), account: z.string().max(64).optional(), q: z.string().trim().max(120).optional(),
       page: z.coerce.number().int().min(1).max(10000).default(1) }).strict().parse(request.query);
     const { items, ...page } = store.list({ ...q, size: 50 });
-    return { ...page, items: items.map(requestItem) } satisfies RequestPage;
+    // A show with a saved match can be matched again here (the only place, as it affects very few titles).
+    return { ...page, items: items.map(row => ({ ...requestItem(row), ...(row.kind === 'show' && library.matched?.(row.tmdbId) ? { matched: true } : {}) })) } satisfies RequestPage;
   });
   app.get('/api/v1/admin/requests/:id/artwork', { config: { access: 'admin', rateLimit: { max: 180, timeWindow: 60000 } } },
     async request => requests.artwork(id.parse(request.params).id));

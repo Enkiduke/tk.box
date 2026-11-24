@@ -16,7 +16,6 @@ import {detailsPath,TitleDiscovery,type OpenRelatedTitle} from './title-discover
 import {displayName,TitleFacts} from './title-facts.js';
 import {DialogNavBar} from './dialog-history.js';
 import {TrailerButton} from './trailer.js';
-import {ShowMatchDialog} from './show-match.js';
 import './explore.css';
 import {toast} from './toasts.js';
 
@@ -291,9 +290,7 @@ function RequestButton({className,busy,admin,kind,onRequest}:{className:string;b
   </div>;
 }
 
-// `canMatch`: an administrator in the main app (the Requests site has no admin routes) can file a show under a TVDB
-// series here, so a wrong match on a show the library no longer has can still be put right.
-export function ExploreDialog({item:start,admin,canMatch=false,onClose,onOpen,onOpenRelated}:{item:ExploreItem;admin:boolean;canMatch?:boolean;onClose:()=>void;onOpen?:(id:string)=>void;onOpenRelated:OpenRelatedTitle}) {
+export function ExploreDialog({item:start,admin,onClose,onOpen,onOpenRelated}:{item:ExploreItem;admin:boolean;onClose:()=>void;onOpen?:(id:string)=>void;onOpenRelated:OpenRelatedTitle}) {
   const {region}=useExplorePrefs();
   const details=useApi<ExploreDetails>(detailsPath(start,region)),info=details.data,request=info?.request;
   // The card's own artwork and text show at once; details fill in what the card lacked.
@@ -304,7 +301,6 @@ export function ExploreDialog({item:start,admin,canMatch=false,onClose,onOpen,on
     !info?.ratings.length&&item.rating?`★ ${item.rating.toFixed(1)}`:undefined].filter(Boolean);
   // The request window, for a show's seasons, with any options from Request's menu.
   const [requesting,setRequesting]=useState<false|{extras?:RequestExtras}>(false),canRequest=!!request?.requestable;
-  const [matching,setMatching]=useState(false),matchable=admin&&canMatch&&item.kind==='show'&&!!item.ids.tmdb;
   const run=async(action:()=>Promise<unknown>,message:string)=>{if(busy)return;setBusy(true);setError('');try{await action();toast.success(message);}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
   // Request asks only when there are seasons to choose; anything else is requested at once with Admin › Requests'
   // defaults, or for administrators the options from the ▾ menu beside it.
@@ -331,7 +327,6 @@ export function ExploreDialog({item:start,admin,canMatch=false,onClose,onOpen,on
             {info?.libraryId&&onOpen&&<button className="primary large" onClick={()=>onOpen(info.libraryId!)}><Icon name="play"/>Watch</button>}
             {canRequest&&<RequestButton className={info?.libraryId&&onOpen?'secondary large':'primary large'} busy={busy} admin={admin} kind={item.kind} onRequest={startRequest}/>}
             <TrailerButton trailer={info?.trailer} title={item.title}/>
-            {matchable&&<button className="secondary large" disabled={busy} onClick={()=>setMatching(true)}><Icon name="link"/>Match</button>}
             {info?.watchlisted!==undefined&&item.ids.plex&&<button className="secondary large" aria-pressed={info.watchlisted} disabled={busy} onClick={()=>watchlist(!info.watchlisted)}><Icon name={info.watchlisted?'check':'star'}/>{info.watchlisted?'On Watchlist':'Watchlist'}</button>}
             {(details.loading&&!info||busy)&&<span className="spinner small-spinner" aria-label={busy?'Working':'Loading details'}/>}
           </div>
@@ -348,7 +343,6 @@ export function ExploreDialog({item:start,admin,canMatch=false,onClose,onOpen,on
       <TitleFacts kind={item.kind} info={info} genres={item.genres}/>
     </div>
     <TitleDiscovery kind={item.kind} ids={item.ids} cast={info?.cast} onOpen={onOpenRelated}/>
-    {matching&&<ShowMatchDialog tmdbId={item.ids.tmdb!} title={item.title} onClose={()=>setMatching(false)} after={async()=>{invalidate('/explore/');details.reload();}}/>}
     {requesting&&request&&<RequestDialog item={item} request={request} extras={requesting.extras} onClose={()=>setRequesting(false)} onDone={message=>{setRequesting(false);toast.success(message);}}/>}
   </Modal>;
 }

@@ -100,10 +100,14 @@ export class PlexIndex {
   }
   movie(tmdbId: number) { return this.index?.movies.get(tmdbId); }
   // A matched show filed under another series' seasons answers with the series, cut to the show's seasons and renumbered
-  // into them (so its readers keep TMDB's numbers).
+  // into them (so its readers keep TMDB's numbers). None of its seasons there: Plex doesn't hold it, even when Plex's
+  // series carries the show's TMDB id (Plex files Netflix's Monster anthology under Dahmer's).
   show(tmdbId: number, tvdbId?: number | undefined) {
     const match = this.libraryIds?.showMatch?.(tmdbId);
-    if (match?.seasons) { const held = this.index?.showsByTvdb.get(match.tvdbId); return held && this.renumbered(held, match.seasons); }
+    if (match?.seasons) {
+      const held = this.index?.showsByTvdb.get(match.tvdbId), own = held && this.renumbered(held, match.seasons);
+      return own?.seasons.size ? own : undefined;
+    }
     const id = match?.tvdbId ?? tvdbId;
     return this.index?.shows.get(tmdbId) ?? (id ? this.index?.showsByTvdb.get(id) : undefined);
   }
@@ -126,7 +130,8 @@ export class PlexIndex {
   // Every title Plex holds, keyed like Explore items (`movie:tmdb:603`).
   *titles(): Generator<[kind: 'movie' | 'show', tmdbId: number, held: Held]> {
     for (const [id, held] of this.index?.movies ?? []) yield ['movie', id, held];
-    for (const [id, held] of this.index?.shows ?? []) yield ['show', id, held];
+    // A matched show answers as `show` does: only its own seasons count.
+    for (const [id] of this.index?.shows ?? []) { const held = this.show(id); if (held) yield ['show', id, held]; }
   }
   rebuild() {
     this.reading ??= this.read().then(found => {

@@ -18,7 +18,7 @@ import type { RequestsSiteStatus } from '../../../../packages/contracts/src/inde
 type Deps = {
   // tk.box's own library (docs/ARR-REPLACEMENT.md), which takes every request and says how it is getting on.
   // It reads who asked for each title from here (`readRequests`, for Admin › Manage).
-  library: RequestsLibrary & { readRequests?(reads: RequestReads): void };
+  library: RequestsLibrary & { readRequests?(reads: RequestReads): void; matched?(tmdbId: number): boolean };
   // What Plex holds (the plex-index module), shared with the library.
   plexIndex: PlexIndex;
   // The Requests site's listener (app.ts), started from its saved settings and moved when they change.
