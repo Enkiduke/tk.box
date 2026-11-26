@@ -41,12 +41,14 @@ export function withHolds(view: CleanupTitles, holds: Record<string, CleanupHold
 }
 // A hold key's title as a whole: a season's key names its show.
 export const titleKey = (key: string) => key.split(':').slice(0, 2).join(':');
-// Titles kept since the run the view is from show as protected, with their seasons; a later run sees the tag itself.
+// Titles favorited since the run the view is from show as protected, with their seasons; a later run sees the tag itself.
 export function withKept(view: CleanupTitles, kept: Record<string, CleanupKept>): CleanupTitles {
   const since = view.updated ? Date.parse(view.updated) : 0;
   return { ...view, items: view.items.map(item => {
     const keep = item.key && waiting.has(item.status) ? kept[titleKey(item.key)] : undefined;
-    return keep && keep.at > since ? { ...item, status: 'protected', reason: `Tagged ${keep.tag}`, holdable: false, held_until: null } : item;
+    if (keep && keep.at > since) return { ...item, status: 'protected', reason: 'Favorite', holdable: false, held_until: null };
+    // Status files written before favorites were named so.
+    return item.reason === 'Kept in tk.box' ? { ...item, reason: 'Favorite' } : item;
   }) };
 }
 // Start over: the title's rule over again from today. Returns the date to hold it until.
@@ -147,14 +149,14 @@ export class CleanupEngine {
   // Keep: a movie, or the whole show (from any of its seasons), by the library's own Keep.
   async keep(actor: string, key: string) {
     const item = this.titles().items.find(i => i.key === key);
-    if (!item?.key || !waiting.has(item.status)) throw new AppError('CLEANUP_NOT_KEEPABLE', 'Only titles waiting to leave can be kept. Run a preview to refresh the list.', 409);
+    if (!item?.key || !waiting.has(item.status)) throw new AppError('CLEANUP_NOT_KEEPABLE', 'Only titles waiting to leave can be favorited. Run a preview to refresh the list.', 409);
     const movies = this.movies(), [wholeKind, wholeId] = titleKey(item.key).split(':');
     if (wholeKind === 'movie') {
-      if (!movies.keep(Number(wholeId))) throw new AppError('CLEANUP_NOT_IN_LIBRARY', 'tk.box’s library doesn’t have this movie, so it can’t be kept there.', 409);
+      if (!movies.keep(Number(wholeId))) throw new AppError('CLEANUP_NOT_IN_LIBRARY', 'tk.box’s library doesn’t have this movie, so it can’t be favorited.', 409);
       this.store.setKept(actor, titleKey(item.key), 'Keep');
       return { tag: 'Keep', ...this.titles() };
     }
-    if (!movies.keep(Number(wholeId), 'show')) throw new AppError('CLEANUP_NOT_IN_LIBRARY', 'tk.box’s library doesn’t have this show, so it can’t be kept there.', 409);
+    if (!movies.keep(Number(wholeId), 'show')) throw new AppError('CLEANUP_NOT_IN_LIBRARY', 'tk.box’s library doesn’t have this show, so it can’t be favorited.', 409);
     this.store.setKept(actor, titleKey(item.key), 'Keep');
     return { tag: 'Keep', ...this.titles() };
   }

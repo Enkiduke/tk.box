@@ -188,11 +188,11 @@ export function decide(facts: CleanupFacts): CleanupPlan {
       seen.add(`${item.section}:${item.ratingKey}`);
       log('INFO', `Processing '${title}' for request IDs [${candidate.requests.map(r => r.id).join(', ')}]`);
       const base = { title, year, kind: wholeKind, library: item.library, key: hold, rating_key: item.ratingKey };
-      // Movies and shows are tk.box's own: kept by its Keep, deleted from Plex only.
+      // Movies and shows are tk.box's own: kept while a favorite (the library's Keep), deleted from Plex only.
       if (candidate.keep) {
-        log('INFO', `Keeping '${title}': kept in tk.box`);
+        log('INFO', `Keeping '${title}': a favorite in tk.box`);
         plan.counts.protected++; plan.settled.add(item.ratingKey);
-        status({ ...base, status: 'protected', reason: 'Kept in tk.box' });
+        status({ ...base, status: 'protected', reason: 'Favorite' });
         continue;
       }
       if (settings.exemptIfInCollection) {

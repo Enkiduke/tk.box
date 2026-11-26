@@ -21,7 +21,7 @@ const groups:Group[]=[
   {id:'deleted',label:'Deleted',tone:'danger',statuses:['deleted'],blurb:()=>'Deleted by this clean up.'},
   {id:'leaving',label:'Leaving soon',tone:'warning',statuses:['leaving'],blurb:()=>'Inside the Leaving Soon window.'},
   {id:'kept',label:'Kept for now',tone:'ok',statuses:['kept'],blurb:()=>'Not due yet; each shows how long it has left.'},
-  {id:'protected',label:'Protected',tone:'',statuses:['protected'],blurb:()=>'Never deleted while a tag, collection or season rule protects them.'},
+  {id:'protected',label:'Protected',tone:'',statuses:['protected'],blurb:()=>'Never deleted while a favorite, collection or season rule protects them.'},
   {id:'issues',label:'Couldn’t check',tone:'',statuses:['error','not_found'],blurb:()=>'Kept, since the run couldn’t tell when they are due.'},
 ];
 const groupOf=(s:Status)=>groups.find(g=>g.statuses.includes(s))!;

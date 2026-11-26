@@ -29,7 +29,7 @@ export async function holdTitle(item:{key:string;title:string},body:HoldAction) 
   } catch(error) {toast.error(`${item.title}: ${(error as Error).message}`);}
   invalidate(PATH);void loadLeaving();
 }
-// Keep sets the movie's Keep in tk.box's library, or the whole show's (from any of its seasons).
+// Favorite sets the movie's Keep in tk.box's library, or the whole show's (from any of its seasons).
 export async function keepTitle(item:{key:string;title:string}) {
   const show=item.key.startsWith('tv:'),name=show?item.title.split(' - ')[0]!:item.title;
   try {
