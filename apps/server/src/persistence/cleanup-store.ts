@@ -22,7 +22,9 @@ export const cleanupSettings = z.object({
   exemptIfInCollection: z.boolean(),
   // Which collections protect a title: tk.box's own by kind (Admin › Collections), and any other Plex collection.
   collectionKinds: z.object({ franchise: z.boolean(), streaming: z.boolean(), custom: z.boolean(), seasonal: z.boolean(), other: z.boolean() }).strict(),
-  seasons: z.object({ enabled: z.boolean(), protectLatest: z.boolean(), protectSpecials: z.boolean() }).strict(),
+  // The latest season: always kept, kept while the show is still airing and someone has watched that season
+  // (services/cleanup-rules.ts, latestSeasonKept), or never kept.
+  seasons: z.object({ enabled: z.boolean(), protectLatest: z.enum(['always', 'airing', 'never']), protectSpecials: z.boolean() }).strict(),
   leavingSoon: z.object({ enabled: z.boolean(), name: label.pipe(z.string().min(1)), days: z.number().int().min(1).max(365), poster: z.boolean() }).strict(),
   // On its schedule, server local time, at most hourly.
   schedule: scheduled(60)
@@ -33,7 +35,7 @@ const defaults: CleanupSettings = { movieLibraries: [], tvLibraries: [], dryRun:
   daysAfterWatched: 30, daysAfterUnwatched: 60, daysAfterAnyWatchExempt: 90, daysAfterExemptWatch: 180, exemptUserIds: [], exemptIfInCollection: false,
   // Streaming collections hold shows by service, not ones anyone chose to keep.
   collectionKinds: { franchise: true, streaming: false, custom: true, seasonal: true, other: true },
-  seasons: { enabled: true, protectLatest: true, protectSpecials: true }, leavingSoon: { enabled: false, name: 'Leaving Soon', days: 7, poster: true },
+  seasons: { enabled: true, protectLatest: 'airing', protectSpecials: true }, leavingSoon: { enabled: false, name: 'Leaving Soon', days: 7, poster: true },
   schedule: { enabled: false, schedule: { kind: 'times', times: ['03:30'], days: [] } } };
 export const holdKey = z.string().regex(/^(?:movie|tv):\d{1,10}(?::\d{1,4})?$/);
 export type CleanupHold = { until: number; by: string; at: number };
@@ -56,6 +58,9 @@ export class CleanupStore {
     // Settings saved with options for services tk.box no longer uses read without them.
     const saved = Object.entries(row?.value ?? {}).filter(([key]) => key in cleanupSettings.shape);
     const value = { ...defaults, ...Object.fromEntries(saved) } as CleanupSettings;
+    // Saved as a switch: on reads as while airing, off as never.
+    const latest: unknown = value.seasons.protectLatest;
+    if (typeof latest === 'boolean') value.seasons = { ...value.seasons, protectLatest: latest ? 'airing' : 'never' };
     // A schedule saved as a daily time reads as a schedule.
     return { ...value, schedule: toScheduled(value.schedule) as Scheduled, revision: row?.revision ?? 0 };
   }

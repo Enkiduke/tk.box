@@ -12,7 +12,7 @@ import { every, errorDetail, type Repeating } from '../lib/every.js';
 import type { CleanupRequest } from './requests.js';
 import type { PlexIndex } from './plex-index.js';
 import type { CleanupCollection, CleanupLevel, CleanupTitle, CleanupWatch } from './cleanup-rules.js';
-import { runCleanup, type CleanupPlex } from './cleanup-run.js';
+import { runCleanup, type CleanupPlex, type CleanupSources } from './cleanup-run.js';
 export type { CleanupCollection, CleanupTitle, CleanupWatch } from './cleanup-rules.js';
 
 // Admin › Server › Clean Up, one job at a time. A run decides in TypeScript (services/cleanup-rules.ts) and acts with
@@ -96,6 +96,8 @@ export class CleanupEngine {
   // This Plex server's id, and its watches (watch history's, the saved dates included), read as each run starts.
   serverId: () => string | undefined = () => undefined;
   watches: (serverId: string) => CleanupWatch[] = () => [];
+  // The library's show by TMDB id, for "while airing".
+  show: NonNullable<CleanupSources['show']> = () => undefined;
   // A run's title identity and Plex calls (the plex-index module's index, the Plex adapter).
   plexIndex?: Pick<PlexIndex, 'resolve' | 'copy'>;
   plex?: CleanupPlex;
@@ -239,7 +241,7 @@ export class CleanupEngine {
     const holds = Object.fromEntries(Object.entries(this.store.holds()).map(([key, hold]) => [key, hold.until]));
     const { kept, shows } = this.movies();
     const result = await runCleanup({ requests: async () => requests, index: this.plexIndex, watches: id => this.watches(id),
-      kept: kind => kind === 'movie' ? kept : shows.kept, collections: () => this.collections(), holds },
+      kept: kind => kind === 'movie' ? kept : shows.kept, collections: () => this.collections(), holds, show: tmdb => this.show(tmdb) },
     { settings, dryRun, serverId, grant, plex: this.plex, ...(settings.leavingSoon.poster ? { poster: this.paths.poster } : {}),
       say: (level, message) => say(logLine(level, message)), canceled: () => running.canceled });
     this.writeStatus('status.json', { dry_run: dryRun, complete: result.plan.complete, items: result.items });

@@ -7,6 +7,7 @@ import {ScheduleRow,type ScheduleState} from './schedule-picker.js';
 import type {CleanupUsersView} from '../../../packages/contracts/src/index.js';
 import type {Scheduled} from '../../../packages/contracts/src/schedule.js';
 import {openConsole,type Job} from './admin-console.js';
+import {Segmented} from './manage-ui.js';
 import {CleanupStatus} from './cleanup-status.js';
 import {toast} from './toasts.js';
 
@@ -16,7 +17,7 @@ type Library={key:string;title:string;type:string};
 type Engine={ready:boolean;error?:string};
 type Settings={movieLibraries:string[];tvLibraries:string[];dryRun:boolean;
   daysAfterWatched:number;daysAfterUnwatched:number;daysAfterAnyWatchExempt:number;daysAfterExemptWatch:number;exemptUserIds:number[];exemptIfInCollection:boolean;collectionKinds:Record<CollectionKind,boolean>;
-  seasons:{enabled:boolean;protectLatest:boolean;protectSpecials:boolean};leavingSoon:{enabled:boolean;name:string;days:number;poster:boolean};schedule:Scheduled};
+  seasons:{enabled:boolean;protectLatest:LatestSeason;protectSpecials:boolean};leavingSoon:{enabled:boolean;name:string;days:number;poster:boolean};schedule:Scheduled};
 type Overview={settings:Settings&{revision:number};libraries:Library[];engine:Engine;missing:string[];schedule:ScheduleState;busy:boolean};
 const tabs=[['status','Status'],['schedules','Schedules'],['settings','Settings']] as const;
 
@@ -73,6 +74,8 @@ function CleanupSchedules({data,changed}:{data:Overview;changed:()=>void}) {
 
 type CollectionKind='franchise'|'streaming'|'custom'|'seasonal'|'other';
 const collectionKinds:[CollectionKind,string][]=[['franchise','Franchise'],['streaming','Streaming'],['custom','Custom'],['seasonal','Seasonal'],['other','Other Plex collections']];
+type LatestSeason='always'|'airing'|'never';
+const latestSeason:[LatestSeason,string][]=[['airing','While airing'],['always','Always'],['never','Never']];
 type RetentionField='daysAfterWatched'|'daysAfterUnwatched'|'daysAfterAnyWatchExempt'|'daysAfterExemptWatch';
 function RetentionRow({audience,title,anchor,value,onChange}:{audience:string;title:string;anchor:string;value:number;onChange:(days:number)=>void}) {
   const id=useId();
@@ -168,9 +171,10 @@ function CleanupSettings({data,changed}:{data:Overview;changed:()=>void}) {
     <Card title="TV seasons" description="Use the same retention timers for individual seasons or for the whole show.">
       <Switch label="Clean up individual seasons" description="When off, the whole show is evaluated together." checked={draft.seasons.enabled} onChange={v=>set({seasons:{...draft.seasons,enabled:v}})}/>
       {draft.seasons.enabled&&<div className="cleanup-season-options">
-        <Switch label="Keep the latest season" description="Protects the highest numbered season currently in Plex." checked={draft.seasons.protectLatest} onChange={v=>set({seasons:{...draft.seasons,protectLatest:v}})}/>
+        <div className="switch-row choice-row"><span className="switch-text"><strong>Keep the latest season</strong><small>While airing: until the show ends or goes a year without episodes, and only once someone has watched it.</small></span>
+          <Segmented label="Keep the latest season" value={draft.seasons.protectLatest} options={latestSeason} onChange={v=>set({seasons:{...draft.seasons,protectLatest:v}})}/></div>
         <Switch label="Keep specials" description="Protects season 0 during individual-season cleanup." checked={draft.seasons.protectSpecials} onChange={v=>set({seasons:{...draft.seasons,protectSpecials:v}})}/>
-        <details className="cleanup-help"><summary>Season timers and single-season shows</summary><p>Season watches are checked separately. For timers based on when content was added, the newest episode’s added date is used.</p><p>A show with only season 1, with or without specials, is evaluated as a whole show. The two season protections above do not apply to that whole-show deletion. A lone later season keeps its season protections.</p></details>
+        <details className="cleanup-help"><summary>Season timers and single-season shows</summary><p>Season watches are checked separately. For timers based on when content was added, the newest episode’s added date is used.</p><p>A show with only season 1, with or without specials, is evaluated as a whole show. The two season protections above do not apply to that whole-show deletion. A lone later season keeps its season protections; once the latest season’s protection ends, the show is evaluated as a whole.</p></details>
       </div>}
     </Card>
     <Card title="Leaving Soon collection" description="Show whole titles approaching their deadline in a Plex collection. This does not add extra time before deletion.">

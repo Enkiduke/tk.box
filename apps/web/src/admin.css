@@ -396,6 +396,7 @@ dialog:has(.collection-editor){width:min(1100px,calc(100% - 48px))}
 .cleanup-settings .cleanup-help summary{margin:0;color:var(--muted);font-size:12px;cursor:pointer}
 .cleanup-help p{margin:10px 0 0;color:var(--muted);font-size:12px;line-height:1.65;max-width:85ch}
 .cleanup-season-options{display:flex;flex-direction:column;gap:18px;padding-left:16px;border-left:2px solid var(--line-strong)}
+.cleanup-season-options .choice-row{display:flex;align-items:center;cursor:default}
 @media(max-width:600px){
   .cleanup-rule{grid-template-columns:minmax(0,1fr);gap:12px}
   .cleanup-duration{flex-direction:row;align-items:center;gap:12px}

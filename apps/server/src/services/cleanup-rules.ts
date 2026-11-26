@@ -26,7 +26,10 @@ export type CleanupWatch = { scope: 'movie' | 'show' | 'season'; ratingKey: stri
 // its watches may be recorded under: every copy's rating key, and for saved dates its TMDB id.
 export type CleanupSeason = { season: number; ratingKey?: string; addedAt?: number; watchKeys: string[] };
 export type CleanupItem = { ratingKey: string; section: string; library: string; addedAt?: number; watchKeys: string[];
-  seasons?: CleanupSeason[]; collections?: string[]; collectionsError?: string };
+  seasons?: CleanupSeason[]; collections?: string[]; collectionsError?: string; airing?: CleanupAiring };
+// A show's airings, from tk.box's library: TMDB's status and its latest aired and next episode (none: the library
+// doesn't have the show).
+export type CleanupAiring = { status?: string; lastAired?: number; nextAiring?: number };
 // One title: every request for it (shared media is due only once every request's time is up), whether the library
 // keeps it, and its Plex item (none: not in the chosen libraries).
 export type CleanupCandidate = { kind: 'movie' | 'tv'; tmdb: number; requests: CleanupRequest[]; keep: boolean; item?: CleanupItem };
@@ -95,6 +98,18 @@ export function ruleForRequests(requests: { addedAt: number; requester: number |
 export const holdKey = (kind: 'movie' | 'tv', tmdb: number, season?: number) => `${kind}:${tmdb}${season === undefined ? '' : `:${season}`}`;
 // The date an administrator's hold keeps the title until, when it is later than the rule's own date.
 export const heldUntil = (rule: Rule, holds: Record<string, number>, key: string) => { const until = holds[key]; return until !== undefined && until > rule.at ? until : undefined; };
+// How long after its last episode aired a show with nothing scheduled still counts as airing.
+export const AIRING_GAP_DAYS = 365;
+// Whether "while airing" keeps the latest season: the show hasn't ended, has an episode scheduled or one aired within
+// AIRING_GAP_DAYS, and someone has watched that season. A show the library doesn't have keeps it, as it can't tell.
+export function latestSeasonKept(airing: CleanupAiring | undefined, watched: boolean, now: number): { keep: boolean; reason: string } {
+  if (!airing) return { keep: true, reason: 'Latest season' };
+  if (airing.status === 'Ended' || airing.status === 'Canceled') return { keep: false, reason: `the show is ${airing.status.toLowerCase()}` };
+  if (airing.nextAiring === undefined && (airing.lastAired === undefined || now - airing.lastAired > AIRING_GAP_DAYS * DAY))
+    return { keep: false, reason: `nothing has aired in ${AIRING_GAP_DAYS} days and nothing is scheduled` };
+  if (!watched) return { keep: false, reason: 'nobody has watched it' };
+  return { keep: true, reason: 'Latest season, still airing' };
+}
 export const daysRemaining = (at: number, now: number) => Math.max(0, Math.ceil((at - now) / DAY));
 export const leavingSoon = (at: number, now: number, days: number) => now < at && at <= now + days * DAY;
 
@@ -238,16 +253,20 @@ export function decide(facts: CleanupFacts): CleanupPlan {
     // Failure must never fall back to deleting the show.
     if (!list.length || list.some(s => !Number.isInteger(s.season) || s.season < 0)) throw new Error('Plex returned an empty or invalid season list');
     const normal = list.filter(s => s.season > 0);
-    // Earlier seasons may already have been purged. A lone later season keeps its protections instead of falling
-    // through to whole-show deletion.
-    if (normal.length <= 1 && !normal.some(s => s.season > 1)) return false;
-    const latest = Math.max(...normal.map(s => s.season)), eligible: CleanupSeason[] = [];
     const name = (s: CleanupSeason) => `${title} - ${s.season === 0 ? 'Specials' : `Season ${s.season}`}`;
+    const newest = normal.length ? normal.reduce((a, b) => b.season > a.season ? b : a) : undefined, mode = settings.seasons.protectLatest;
+    const latest = !newest || mode === 'never' ? { keep: false, reason: '' } : mode === 'always' ? { keep: true, reason: 'Latest season' }
+      : latestSeasonKept(show.airing, watches.status('season', newest.watchKeys, []).any !== undefined, now);
+    // Earlier seasons may already have been purged. A lone later season keeps its protection instead of falling
+    // through to whole-show deletion; once that lapses, the show goes as a whole like a lone first season.
+    if (normal.length <= 1 && !(newest && newest.season > 1 && latest.keep)) return false;
+    if (newest && mode === 'airing' && !latest.keep) log('INFO', `Not protecting latest season '${name(newest)}': ${latest.reason}`);
+    const eligible: CleanupSeason[] = [];
     for (const season of [...list].sort((a, b) => a.season - b.season)) {
-      if ((settings.seasons.protectSpecials && season.season === 0) || (settings.seasons.protectLatest && season.season === latest)) {
+      if ((settings.seasons.protectSpecials && season.season === 0) || (latest.keep && season === newest)) {
         plan.counts.protected++;
         log('INFO', `Keeping protected season '${name(season)}'`);
-        status({ title: name(season), kind: 'season', library: show.library, status: 'protected', reason: season.season === 0 ? 'Specials' : 'Latest season',
+        status({ title: name(season), kind: 'season', library: show.library, status: 'protected', reason: season.season === 0 ? 'Specials' : latest.reason,
           key: holdKey('tv', candidate.tmdb, season.season), rating_key: season.ratingKey ?? null, show_rating_key: show.ratingKey });
       } else eligible.push(season);
     }

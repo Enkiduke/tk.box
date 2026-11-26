@@ -137,6 +137,12 @@ export const libraryModule = defineModule({
         files: { fileByPath: store.fileByPath.bind(store), filePaths: store.filePaths.bind(store), hasFile: store.hasFile.bind(store), files: store.files.bind(store),
           fileEpisodes: store.fileEpisodes.bind(store), title: store.title.bind(store), episodes: store.episodes.bind(store) } satisfies LibraryFiles,
         forgetSeason: library.forgetSeason.bind(library),
+        // A show's TMDB status and its episodes' air times, for Clean Up's latest season.
+        airings: (tmdbId: number) => {
+          const show = store.titleByTmdb('show', tmdbId);
+          return show && { ...(show.released.status ? { status: show.released.status } : {}),
+            airAt: store.episodes(show.id).flatMap(e => e.airAt === undefined ? [] : [e.airAt]) };
+        },
         // Requests and Collections' seasonal downloads add through here; a cancelled request lets go of what nobody else needs.
         add: library.add.bind(library), addShow: library.addShow.bind(library),
         unmonitor: library.unmonitor.bind(library), unmonitorSeasons: library.unmonitorSeasons.bind(library),

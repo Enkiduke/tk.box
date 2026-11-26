@@ -22,6 +22,8 @@ export type CleanupSources = {
   // Artwork's collections, by kind.
   collections(): CleanupCollection[];
   holds: Record<string, number>;
+  // The library's show by TMDB id: TMDB's status and its episodes' air times (none: the library doesn't have it).
+  show?(tmdb: number): { status?: string; airAt: number[] } | undefined;
 };
 export type CleanupRunOptions = { settings: CleanupSettings; dryRun: boolean; serverId: string; grant: PlexGrant; plex: CleanupPlex; poster?: string;
   now?: number; say(level: CleanupLevel, message: string): void; canceled?(): boolean };
@@ -40,7 +42,7 @@ export async function gatherFacts(sources: CleanupSources, options: Pick<Cleanup
     if (!library) throw new Error(`Plex library ${key} is not on this server`);
     if (library.type !== type) throw new Error(`Plex library '${library.title}' must have type '${type}'`);
   }
-  const requests = await sources.requests(), kept = { movie: sources.kept('movie'), show: sources.kept('show') };
+  const now = options.now ?? Date.now(), requests = await sources.requests(), kept = { movie: sources.kept('movie'), show: sources.kept('show') };
   const candidates: CleanupCandidate[] = groupRequests(requests).map(group => {
     const first = group[0]!, kind = first.kind, show = kind === 'tv', tvdb = group.find(r => r.tvdb)?.tvdb ?? undefined;
     const candidate: CleanupCandidate = { kind, tmdb: first.tmdb, requests: group, keep: (show ? kept.show : kept.movie).has(first.tmdb) };
@@ -58,6 +60,12 @@ export async function gatherFacts(sources: CleanupSources, options: Pick<Cleanup
       return { season, ...(s.ratingKey ? { ratingKey: s.ratingKey } : {}), ...(latest ? { addedAt: latest } : {}),
         watchKeys: copies.flatMap(c => { const key = c.held?.seasonItems?.get(season)?.ratingKey; return key ? [key] : []; }) };
     });
+    const airings = show ? sources.show?.(first.tmdb) : undefined;
+    if (airings) {
+      const aired = airings.airAt.filter(at => at <= now), next = airings.airAt.filter(at => at > now);
+      item.airing = { ...(airings.status ? { status: airings.status } : {}), ...(aired.length ? { lastAired: Math.max(...aired) } : {}),
+        ...(next.length ? { nextAiring: Math.min(...next) } : {}) };
+    }
     candidate.item = item;
     return candidate;
   });
@@ -70,7 +78,7 @@ export async function gatherFacts(sources: CleanupSources, options: Pick<Cleanup
     }));
   }
   const { schedule: _, dryRun: __, ...rules } = settings;
-  return { now: options.now ?? Date.now(), dryRun: options.dryRun, settings: rules, holds: sources.holds, collections: sources.collections(), candidates,
+  return { now, dryRun: options.dryRun, settings: rules, holds: sources.holds, collections: sources.collections(), candidates,
     processed: requests.length, watches: sources.watches(options.serverId) };
 }
 

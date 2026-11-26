@@ -28,7 +28,9 @@ type Deps = {
   library: {
     titleId(kind: 'movie' | 'show', tmdbId: number): number | undefined; kept(kind: 'movie' | 'show'): Set<number>;
     forget(titleId: number, by: 'cleanup' | 'admin'): void; keep(titleId: number, keep: boolean): void;
-    forgetSeason(titleId: number, season: number): Promise<void> };
+    forgetSeason(titleId: number, season: number): Promise<void>;
+    // A show's TMDB status and episode air times, for the latest season's "while airing".
+    airings(tmdbId: number): { status?: string; airAt: number[] } | undefined };
   // The title identity: each request's Plex copies, their seasons and added dates (the TypeScript rules; no title search).
   plexIndex: Pick<PlexIndex, 'resolve' | 'copy'>;
 };
@@ -70,6 +72,7 @@ export const cleanupModule = defineModule({
     engine.requests = () => requests.forCleanup();
     engine.serverId = () => config.PLEX_MACHINE_ID;
     engine.watches = serverId => watchHistory.watches(serverId);
+    engine.show = tmdb => library.airings(tmdb);
     engine.deleted = (titles, seasons) => {
       const ours = titles.flatMap(t => { const id = library.titleId(t.kind, t.tmdb); return id === undefined ? [] : [{ t, id }]; });
       for (const { id } of ours) library.forget(id, 'cleanup');
