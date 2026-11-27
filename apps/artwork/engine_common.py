@@ -587,6 +587,12 @@ class Plex:
                                headers=headers, data=payload):
             pass
 
+    def shows_upload(self, item, payload):
+        """Whether the picture Plex has chosen for the item is `payload`, as uploaded. Plex names an upload by its SHA-1."""
+        name = "/" + hashlib.sha1(payload).hexdigest()
+        return any(photo.get("selected") == "1" and (photo.get("ratingKey") or "").startswith("upload://") and (photo.get("ratingKey") or "").endswith(name)
+                   for photo in self.xml(f"/library/metadata/{item['rating_key']}/posters").iter("Photo"))
+
     def upload_logo(self, item, payload, content_type):
         """Make `payload` the item's clear logo in Plex and select it. Plex names an upload by its SHA-1, so a logo it
         already has is only selected, not uploaded again."""

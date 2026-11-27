@@ -26,7 +26,10 @@ export type Pending = { title: string; before?: Before };
 // counts as a chart when it is named like one, else as a collection.
 export type TitleRow = { id: string; cat: string; title: string; year?: string | number; first: boolean; thumb: string | null; kind?: string; service?: string };
 type FileEntry = { name: string; thumb: string; full: string; kb: number; kept: boolean; size?: string; hash?: string; source?: string | null };
-export type Section = { id: string; label: string | null; pv: string; rendered: FileEntry | null; poster: FileEntry | null; logo: FileEntry | null; posters: FileEntry[]; logos: FileEntry[] };
+export type Section = { id: string; label: string | null; pv: string; rendered: FileEntry | null; poster: FileEntry | null; logo: FileEntry | null; posters: FileEntry[]; logos: FileEntry[];
+  episodes?: EpisodeCard[] };
+// A season's episode title cards, as the engine last made them; `key` is the episode's Plex ID when it was made.
+type EpisodeCard = { id: string; number: number; title: string; key: string | null; card: { thumb: string; full: string } | null; still: { thumb: string; full: string } | null };
 type Mark = { rel: string; before?: [string, string | boolean | null] };
 type Plex = (path: string, params?: Record<string, string | number>) => Promise<{ status: number; data: unknown }>;
 
@@ -99,6 +102,20 @@ export class ArtworkFiles {
     requireThat(!season || SEASON.test(basename(folder)), 'VALIDATION_FAILED', 'Unknown folder');
     requireThat((await stat(folder).catch(() => undefined))?.isDirectory(), 'ARTWORK_NOT_FOUND', 'Folder not found', 404);
     return { title: season ? join(folder, '..') : folder, folder, titleRel: rel.split('/').slice(0, 2).join('/'), season: season ? Number(basename(folder).split(' ')[1]) : null };
+  }
+  // An episode's folder (tv/<title>/Season NN/Episode NN): its card's picture is the folder's poster.
+  async locateEpisode(rel: string) {
+    const folder = this.path(rel, [4]), parts = rel.split('/');
+    requireThat(SEASON.test(parts[2]!) && /^Episode \d+$/.test(parts[3]!) && parts[0] === 'tv', 'VALIDATION_FAILED', 'Unknown folder');
+    requireThat((await stat(folder).catch(() => undefined))?.isDirectory(), 'ARTWORK_NOT_FOUND', 'Folder not found', 404);
+    const meta = await this.meta(folder), key = meta.rating_key && /^\d+$/.test(String(meta.rating_key)) ? String(meta.rating_key) : null;
+    return { title: join(folder, '..', '..'), folder, season: Number(parts[2]!.split(' ')[1]), episode: Number(parts[3]!.split(' ')[1]), key,
+      label: `${String((await this.meta(join(folder, '..', '..'))).title || parts[1])} S${parts[2]!.split(' ')[1]}E${parts[3]!.split(' ')[1]}` };
+  }
+  // A saved candidate becomes the picture the episode's card is drawn on; the one before stays beside it.
+  async useEpisodePicture(rel: string, name: string) {
+    const { folder } = await this.locateEpisode(rel);
+    await this.swap(folder, 'poster', await this.picked(folder, 'poster', name, true));
   }
   meta(folder: string) { return readJson<Meta>(join(folder, '.artwork.json'), {}); }
   private async writeMeta(folder: string, change: (meta: Meta) => void) {
@@ -217,7 +234,24 @@ export class ArtworkFiles {
     const meta = await this.meta(folder);
     const seasons = (await readdir(folder, { withFileTypes: true })).filter(e => e.isDirectory() && SEASON.test(e.name)).map(e => e.name).sort();
     return { id: rel, title: String(meta.title || basename(folder)), year: meta.year, key: meta.rating_key, tv: rel.startsWith('tv/'), no_logo: !!meta.no_logo,
-      sections: [await this.section(folder, rel, null, folder), ...await Promise.all(seasons.map(s => this.section(join(folder, s), `${rel}/${s}`, s, folder)))] };
+      sections: [await this.section(folder, rel, null, folder), ...await Promise.all(seasons.map(async s => ({ ...await this.section(join(folder, s), `${rel}/${s}`, s, folder),
+        episodes: await this.episodes(join(folder, s), `${rel}/${s}`) })))] };
+  }
+  private async episodes(folder: string, rel: string): Promise<EpisodeCard[]> {
+    const names = (await readdir(folder, { withFileTypes: true })).filter(e => e.isDirectory() && /^Episode \d+$/.test(e.name)).map(e => e.name);
+    const cards = await Promise.all(names.map(async name => {
+      const dir = join(folder, name), meta = await this.meta(dir), fileRel = `${rel}/${name}`;
+      const files = await readdir(dir);
+      // The card, and the picture it's drawn on
+      const image = async (stem: string) => {
+        const file = files.find(f => isImage(f) && basename(f, extname(f)).toLowerCase() === stem);
+        const info = file ? await stat(join(dir, file), { bigint: true }).catch(() => undefined) : undefined;
+        return file && info?.isFile() ? { thumb: this.link(`${fileRel}/${file}`, 360, info.mtimeNs), full: this.link(`${fileRel}/${file}`, 1400, info.mtimeNs) } : null;
+      };
+      return { id: fileRel, number: Number(name.slice(8)), title: String(meta.episode_title ?? ''), key: meta.rating_key ? String(meta.rating_key) : null,
+        card: await image('rendered'), still: await image('poster') };
+    }));
+    return cards.sort((a, b) => a.number - b.number);
   }
   async generatedUrls(rel: string, name: string) {
     const path = join(this.path(rel, [2]), name), fileRel = `${rel}/${name}`;
@@ -225,7 +259,7 @@ export class ArtworkFiles {
   }
   // A saved file to show at `width` px: the engine's thumbnail of it when it has made one, else what it needs to make it.
   async thumbnail(rel: string, width: number) {
-    const path = this.path(rel, [3, 4]);
+    const path = this.path(rel, [3, 4, 5]);  // A title's, a season's or an episode's (its card)
     requireThat(isImage(path), 'VALIDATION_FAILED', 'Not an image');
     const info = await stat(path, { bigint: true }).catch(() => undefined);
     if (!info?.isFile()) throw new AppError('ARTWORK_NOT_FOUND', 'Not an image', 404);

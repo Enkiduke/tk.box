@@ -27,7 +27,9 @@ const jobInput=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('changed')}).strict(),
   z.object({kind:z.literal('all')}).strict(),
   z.object({kind:z.literal('refresh')}).strict(),
-  z.object({kind:z.literal('item'),ratingKey:z.string().regex(/^\d{1,10}$/),seasons:z.boolean().default(false),episodes:z.boolean().default(false),remake:z.boolean().default(false)}).strict()
+  z.object({kind:z.literal('item'),ratingKey:z.string().regex(/^\d{1,10}$/),seasons:z.boolean().default(false),episodes:z.boolean().default(false),remake:z.boolean().default(false)}).strict(),
+  // One episode's title card, made again and sent, by the episode's own Plex ID.
+  z.object({kind:z.literal('episode'),ratingKey:z.string().regex(/^\d{1,10}$/),title:z.string().max(200).optional()}).strict()
 ]);
 // Arguments are built here from a fixed set of choices; nothing from the request reaches the command line as text.
 function jobArgs(input:z.infer<typeof jobInput>):{label:string;args:string[]} {
@@ -38,6 +40,7 @@ function jobArgs(input:z.infer<typeof jobInput>):{label:string;args:string[]} {
     case 'refresh':return {label:'Send saved results to Plex again',args:['--refresh']};
     case 'item':return {label:`Title ${input.ratingKey}${input.seasons?' with seasons':''}${input.episodes?' and episodes':''}`,
       args:['--item',input.ratingKey,...(input.seasons?['--with-seasons']:[]),...(input.episodes?['--with-episodes']:[]),...(input.remake?['--remake']:['--changed-only'])]};
+    case 'episode':return {label:input.title?`Episode card: ${input.title}`:`Episode ${input.ratingKey}`,args:['--item',input.ratingKey,'--with-episodes','--remake']};
   }
 }
 // An asset folder (movies/<title>, tv/<title>[/Season NN]) or a file in one; ArtworkFiles checks the folder itself.
@@ -215,6 +218,38 @@ export function registerArtwork(app:FastifyInstance,store:ArtworkStore,engine:Ar
     const name=`${randomUUID()}.upload`,path=join(uploads,name);
     await writeFile(path,data);
     try{return added(input,await ask(request,'upload',{id:input.id,kind:input.kind,file:name}),'own');}
+    finally{await unlink(path).catch(()=>{});}
+  });
+  // An episode card's picture: what TMDb and Plex offer for that episode, or your own. Choosing one makes the card again on it
+  // (and sends it to Plex when uploads are on), so the answer is the job.
+  const episodeJob=async(request:FastifyRequest,id:string)=>{
+    const {grant}=viewer(request),episode=await files.locateEpisode(id);
+    requireThat(episode.key,'VALIDATION_FAILED','This episode has no Plex ID saved yet; make its show’s artwork with Episodes ticked once first.');
+    return engine.enqueue(grant.accountId,`Episode card: ${episode.label}`,['--item',episode.key,'--with-episodes','--remake'],runOf(grant));
+  };
+  const useEpisodePicture=async(request:FastifyRequest,id:string,result:{name:string;warning:string|null},source:string)=>{
+    await files.remember(result.name,source);await files.useEpisodePicture(id,result.name);
+    return {job:await episodeJob(request,id),warning:result.warning};
+  };
+  app.get('/api/v1/admin/artwork/title/episode/pictures',async request=>{
+    const {id}=z.object({id:rel}).strict().parse(request.query),{grant}=viewer(request),episode=await files.locateEpisode(id);
+    return pictures.stills(await files.meta(episode.title),episode.season,episode.episode,episode.key,plexOf(grant));
+  });
+  app.post('/api/v1/admin/artwork/title/episode/picture',async request=>{
+    const input=z.object({id:rel,url:link.optional(),plex:plexPath.optional()}).strict().parse(request.body);
+    requireThat(!!input.url!==!!input.plex,'VALIDATION_FAILED','Give a picture’s address or its Plex path.');
+    await files.locateEpisode(input.id);
+    return useEpisodePicture(request,input.id,await ask<{name:string;warning:string|null}>(request,'import',{...input,kind:'poster'}),(input.plex??input.url)!);
+  });
+  app.post('/api/v1/admin/artwork/title/episode/upload',{bodyLimit:26*1024*1024,config:{binary:true}},async request=>{
+    const {id}=z.object({id:rel}).strict().parse(request.query),data=request.body;
+    requireThat(Buffer.isBuffer(data)&&data.length>0,'VALIDATION_FAILED','That file is empty.');
+    requireThat(data.length<=25*1024*1024,'VALIDATION_FAILED','That file is larger than 25 MB.');
+    await files.locateEpisode(id);
+    await mkdir(uploads,{recursive:true});
+    const name=`${randomUUID()}.upload`,path=join(uploads,name);
+    await writeFile(path,data);
+    try{return await useEpisodePicture(request,id,await ask<{name:string;warning:string|null}>(request,'upload',{id,kind:'poster',file:name}),'own');}
     finally{await unlink(path).catch(()=>{});}
   });
   app.post('/api/v1/admin/artwork/title/discard',async request=>{

@@ -130,6 +130,7 @@
 .artwork-title-name{font-weight:600;font-size:14px;line-height:1.3}
 .artwork-editor .source-head{margin-bottom:12px;padding-right:44px}
 .artwork-editor-layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:24px;align-items:start}
+.artwork-editor-layout.episodes{grid-template-columns:minmax(0,1fr)}
 .artwork-shots{position:sticky;top:0;display:flex;flex-direction:column;gap:14px}
 .artwork-shots figure{margin:0;display:flex;flex-direction:column;gap:6px}
 .artwork-shots figcaption{display:flex;justify-content:space-between;font-weight:600;font-size:13px}
@@ -165,6 +166,7 @@
 .artwork-add.selected{border:2px solid var(--accent)}
 .artwork-skeleton{aspect-ratio:2/3;border-radius:8px}
 .artwork-gallery.logos .artwork-skeleton{aspect-ratio:2/1}
+.artwork-gallery.backdrops .artwork-add,.artwork-gallery.backdrops .artwork-skeleton{aspect-ratio:16/9}
 .artwork-zoom{display:block;max-width:100%;max-height:75vh;margin:0 auto}
 .artwork-crop{position:relative;user-select:none;touch-action:none;cursor:crosshair}
 .artwork-crop img{display:block;width:100%;pointer-events:none}

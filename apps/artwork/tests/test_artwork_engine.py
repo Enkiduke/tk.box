@@ -1190,6 +1190,53 @@ class ArtworkTests(unittest.TestCase):
         self.assertEqual(json.loads((cards[1].parent / ".artwork.json").read_text())["episode_title"], "Cat's in the Bag")
         self.assertTrue(list(cards[0].parent.parent.parent.glob("logo.*")))
 
+        # Plex put its own picture back on episode 2: the nightly run notices and sends the card again. Each new image
+        # path is asked about once; a path already seen showing the card isn't asked again.
+        self.http.replies[plex + "/library/metadata/10/allLeaves"] = (
+            b'<MediaContainer totalSize="2"><Video type="episode" ratingKey="21" parentIndex="1" index="1" title="Pilot" thumb="/library/metadata/21/thumb/5"/>'
+            b'<Video type="episode" ratingKey="22" parentIndex="1" index="2" title="Cat&apos;s in the Bag" thumb="/library/metadata/22/thumb/6"/></MediaContainer>')
+        ours = lambda card: "upload://posters/" + sp.hashlib.sha1(card.read_bytes()).hexdigest()
+        photos = lambda *keys: ("<MediaContainer>" + "".join(f'<Photo ratingKey="{key}" selected="{int(i == 0)}"/>' for i, key in enumerate(keys)) + "</MediaContainer>").encode()
+        self.http.replies[plex + "/library/metadata/21/posters"] = photos(ours(cards[0]))
+        self.http.replies[plex + "/library/metadata/22/posters"] = photos("metadata://thumbs/plex-own", ours(cards[1]))
+        self.http.calls.clear()
+        result, output = self.run_folder_job(path, changed_only=True)
+        self.assertEqual(result, 0)
+        self.assertIn("RELOAD (Plex had replaced the card)", output)
+        self.assertEqual({call[1] for call in self.http.calls if call[0] == "POST"}, {plex + "/library/metadata/22/posters"})
+        asked = lambda: sorted(call[1] for call in self.http.calls if call[1].endswith("/posters") and call[0] == "GET")
+        self.http.replies[plex + "/library/metadata/22/posters"] = photos(ours(cards[1]))
+        self.http.calls.clear()
+        self.assertEqual(self.run_folder_job(path, changed_only=True)[0], 0)
+        self.assertEqual(asked(), [plex + "/library/metadata/22/posters"])  # Sent again, so its path is looked at once more
+        self.http.calls.clear()
+        result, output = self.run_folder_job(path, changed_only=True)
+        self.assertEqual((asked(), [call for call in self.http.calls if call[0] == "POST"]), ([], []))
+        self.assertNotIn("RELOAD", output)
+
+    def test_an_episode_key_with_episodes_remakes_only_that_card(self):
+        self.config["plex"].update(upload=True, libraries=[])
+        self.config["layouts"]["custom"] = {"width": 200, "height": 300}
+        self.config["layouts"]["custom-episode"] = {"extends": "custom", "role": "episode", "width": 320, "height": 180}
+        plex = self.artwork.plex.url
+        self.http.replies[plex + "/library/metadata/22"] = (b'<MediaContainer><Video ratingKey="22" type="episode" parentRatingKey="11" '
+                                                            b'grandparentRatingKey="10" parentIndex="1" index="2"/></MediaContainer>')
+        self.http.replies[plex + "/library/metadata/10"] = b'<MediaContainer><Directory ratingKey="10" type="show" title="Show"><Guid id="tmdb://1396"/></Directory></MediaContainer>'
+        self.http.replies[plex + "/library/metadata/10/children"] = b'<MediaContainer><Directory type="season" ratingKey="11" index="1" title="Season 1"/></MediaContainer>'
+        self.http.replies[plex + "/library/metadata/10/allLeaves"] = (
+            b'<MediaContainer totalSize="2"><Video type="episode" ratingKey="21" parentIndex="1" index="1" title="Pilot"/>'
+            b'<Video type="episode" ratingKey="22" parentIndex="1" index="2" title="Two"/></MediaContainer>')
+        self.http.replies[common.TMDB + "/tv/1396/season/1"] = {"episodes": [{"episode_number": n, "name": t, "still_path": f"/still{n}.jpg"} for n, t in ((1, "Pilot"), (2, "Two"))]}
+        for n in (1, 2):
+            self.http.images[sp.IMAGE_BASE + f"/still{n}.jpg"] = Image.new("RGBA", (64, 36), "blue")
+        self.config["overrides"] = {"10": {"poster": self.poster_url, "logo": self.logo_url}}
+        path = self.base / "config.json"
+        path.write_text(json.dumps(self.config), encoding="utf-8")
+        result, output = self.run_folder_job(path, rating_key=22, with_seasons=True, with_episodes=True, force=True)
+        self.assertEqual(result, 0, output)
+        self.assertEqual({call[1] for call in self.http.calls if call[0] == "POST"}, {plex + "/library/metadata/22/posters"})
+        self.assertTrue(rendered_path(self.base, 22).is_file())
+
 
     def test_streaming_collection_posters_use_the_logo_over_a_color_gradient(self):
         plex = "http://plex.invalid:32400"

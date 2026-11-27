@@ -2765,6 +2765,30 @@ class Batch:
             return self.artwork.plex.labelled(item)
         return self.record(item["output_path"]).is_file()
 
+    @staticmethod
+    def seen(state):
+        """Beside an episode card's change record: the Plex image path last seen showing that card."""
+        return state.with_name(state.name + ".plex")
+
+    def card_replaced(self, item, output, state):
+        """Whether Plex has put another picture in place of an episode card it was sent (a metadata refresh can bring
+        back its own). Plex's image path changes with the picture, so only a path not yet seen showing the card is asked
+        about. Episodes carry no completion label, so nothing else would notice."""
+        thumb = item.get("thumb")
+        if not self.upload or item.get("episode") is None or not thumb or not item.get("rating_key"):
+            return False
+        seen = self.seen(state)
+        if seen.is_file() and seen.read_text() == thumb:
+            return False
+        try:
+            if not self.artwork.plex.shows_upload(item, output.read_bytes()):
+                return True
+        except (OSError, ValueError, RuntimeError, ET.ParseError) as error:
+            print(f"WARN {title_label(item)}: checking its card in Plex: {error}", file=sys.stderr, flush=True)
+            return False
+        atomic_write(seen, thumb.encode())
+        return False
+
     def recorded(self, item, style, state, signature):
         """The output's change record, brought up to date if it was made when plex.url stood in for the server."""
         recorded = state.read_text() if state.is_file() else None
@@ -2854,7 +2878,9 @@ class Batch:
         signature = render_signature(item, style, config, base, self.server)
         current = bool(signature and output.is_file() and self.recorded(item, style, state, signature) == signature)
         selection = None
-        if not self.force and (self.changed_only or check) and current:
+        replaced = current and not self.force and not resend and self.changed_only and self.card_replaced(item, output, state)
+        resend = resend or replaced
+        if not self.force and (self.changed_only or check) and current and not replaced:
             if saved_stock:
                 # Made as a stock poster: look again, and rebuild only if a poster that fits has turned up by now.
                 selection = self.better_than_stock(item, style)
@@ -2871,12 +2897,13 @@ class Batch:
             # --refresh (or --added, for a poster Plex doesn't have): send the finished file to Plex again without rendering it.
             is_episode = item.get("episode") is not None
             state.unlink(missing_ok=True)  # Not a success record until the server confirms
+            self.seen(state).unlink(missing_ok=True)
             with times.phase("upload"):
                 artwork.plex.upload(item, output.read_bytes(), "image/png" if output.suffix.lower() == ".png" else "image/jpeg")
                 self.send_logo(item)
                 label = None if is_episode else artwork.plex.mark_uploaded(item, saved_stock or (style.logo_mode != "none" and not item.get("logo")))
             atomic_write(state, signature.encode())
-            return "RELOAD" + (f" [Plex: {label}]" if label else ""), output
+            return "RELOAD" + (" (Plex had replaced the card)" if replaced else "") + (f" [Plex: {label}]" if label else ""), output
         if item["output_path"] in {local_path(item[field], base) for field in ("poster", "logo")
                                     if item.get(field) and not is_url(item[field])}:
             raise ValueError("An output would overwrite an input poster/logo")
@@ -2910,6 +2937,7 @@ class Batch:
             # A forced resend can fail even with previously unchanged inputs.
             # Invalidate its old success record before any server mutation.
             state.unlink(missing_ok=True)
+            self.seen(state).unlink(missing_ok=True)
             with times.phase("upload"):
                 artwork.plex.upload(item, payload, "image/png" if png else "image/jpeg")
                 self.send_logo(item)
@@ -2980,7 +3008,7 @@ def run(config_path, *, refresh=False, changed_only=False, rating_key=None, forc
             raise ValueError("--refresh uploads to Plex, so plex.upload must be true")
         if upload:
             artwork.plex.require("Uploading to Plex")
-        if added and artwork.plex.configured:
+        if (added or with_episodes) and artwork.plex.configured:
             rating_key, season, episode = artwork.plex.added_target(rating_key)  # A season's or episode's own key works too
         if targeted:
             selected = select_item(artwork, config, rating_key)
@@ -2994,6 +3022,11 @@ def run(config_path, *, refresh=False, changed_only=False, rating_key=None, forc
                 if wanted and not selected[0].get("rating_key"):
                     raise ValueError(f"{flag} requires the show's Plex rating_key")
             items = prepare_items(artwork, config, selected=selected, include_seasons=with_seasons, include_episodes=with_episodes)
+            if not added and season is not None:
+                # --with-episodes and a season's or episode's own key: only that season (its poster and cards), or that one card
+                items = [item for item in items if item.get("season") == season and (episode is None or item.get("episode") == episode)]
+                if not items:
+                    raise ValueError("Plex has no such season or episode for this show")
         else:
             items = prepare_items(artwork, config)
         if not items:
@@ -3178,13 +3211,17 @@ class Worker:
             raise ValueError("Unknown path")
         return self.root.joinpath(*parts)
 
-    def locate(self, rel):
-        folder = self.path(rel, (2, 3))
-        if len(Path(rel).parts) == 3 and not re.fullmatch(r"Season \d+", folder.name):
+    def locate(self, rel, episodes=False):
+        """(title folder, folder) for a title or season, or with `episodes` also an episode (whose poster is its card's picture)."""
+        folder = self.path(rel, (2, 3, 4) if episodes else (2, 3))
+        depth = len(Path(rel).parts)
+        if depth == 4 and not (Path(rel).parts[0] == "tv" and re.fullmatch(r"Episode \d+", folder.name) and re.fullmatch(r"Season \d+", folder.parent.name)):
+            raise ValueError("Unknown folder")
+        if depth == 3 and not re.fullmatch(r"Season \d+", folder.name):
             raise ValueError("Unknown folder")
         if not folder.is_dir():
             raise ValueError("Folder not found")
-        return folder.parent if len(Path(rel).parts) == 3 else folder, folder
+        return folder.parents[depth - 2] if depth > 2 else folder, folder
 
     @staticmethod
     def picked(folder, kind, name, candidate=False):
@@ -3805,7 +3842,7 @@ class Worker:
 
     def add(self, rel, kind, data):
         """Save an uploaded or downloaded image as a candidate (poster-<hash>); tk.box makes it the one in use when asked."""
-        title, folder = self.locate(rel)
+        title, folder = self.locate(rel, episodes=True)
         if kind not in ("poster", "logo"):
             raise ValueError("Pick posters or logos")
         if kind == "logo" and folder != title:
@@ -3894,7 +3931,7 @@ def worker_width(params, low, high, default):
 
 def worker_file(worker, params):
     """Make a saved file's thumbnail; tk.box reads it from the thumbs folder, so only its type comes back."""
-    path = worker.path(params.get("p"), (3, 4))
+    path = worker.path(params.get("p"), (3, 4, 5))  # A title's, a season's or an episode's (its card)
     if not path.is_file() or path.suffix.lower() not in ArtworkFiles.extensions:
         raise ValueError("Not an image")
     return {"type": worker.thumbnail(path, worker_width(params, 64, 2000, 400), params.get("key"))[1]}
@@ -4049,7 +4086,7 @@ def main(argv=None):
     parser.add_argument("--remake", dest="force", action="store_true", help="Re-render everything selected even if unchanged; saved source files are kept")
     parser.add_argument("--refresh", action="store_true", help="Upload everything selected to Plex again (reuses current rendered files; needs plex.upload: true)")
     parser.add_argument("--with-seasons", action="store_true", help="With --item: also the show's season posters")
-    parser.add_argument("--with-episodes", action="store_true", help="With --item: also title cards for the show's episodes")
+    parser.add_argument("--with-episodes", action="store_true", help="With --item: also title cards for the show's episodes. A season's or episode's own key makes only that season or that card")
     parser.add_argument("--added", action="store_true", help="For a newly added title (tk.box's newly-added check): with --item, build and send only what Plex doesn't have yet. --item takes a movie's, show's, season's or episode's own key. Waits if another run is active")
     parser.add_argument("--worker", action="store_true", help="Answer tk.box's Admin › Artwork requests on stdin until it closes (see serve_worker)")
     parser.add_argument("--batch", action="store_true", help="Run tk.box's jobs one after another from stdin until it closes (see serve_batch)")

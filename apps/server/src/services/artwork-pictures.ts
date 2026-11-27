@@ -166,6 +166,33 @@ export class ArtworkPictures {
     });
   }
 
+  // An episode card's possible pictures: TMDb's stills of that episode and what Plex lists for it (its agents' and its own
+  // frame), but not the cards Plex was sent. Wide, like backdrops.
+  async stills(meta: Meta, season: number, episode: number, episodeKey: string | null, plex: PlexJson) {
+    const item: Item = { type: 'tv', ...num(meta.tmdb_id) ? { tmdb: num(meta.tmdb_id) } : {}, ...num(meta.tvdb_id) ? { tvdb: num(meta.tvdb_id) } : {}, ...str(meta.imdb_id) ? { imdb: str(meta.imdb_id)! } : {}, season };
+    const notes: string[] = [];
+    const guard = (name: string, work: () => Promise<Art[]>) => work().then(found => found.map(art => [name, art] as Row), (e: Error) => { notes.push(`${name}: ${e.message}`); return [] as Row[]; });
+    const tmdb = guard('tmdb', async () => {
+      await this.identify(item);
+      if (!item.tmdb || !this.titles.configured()) return [];
+      return tmdbRows(await this.tmdb(`/tv/${item.tmdb}/season/${season}/episode/${episode}/images`), 'stills');
+    });
+    const own = guard('plex', async () => {
+      if (!episodeKey) return [];
+      const answer = await plex(`/library/metadata/${episodeKey}/posters`);
+      if (answer.status >= 400) throw new AppError('PLEX_UNAVAILABLE', answer.status === 404 ? 'Plex no longer has this episode under its saved ID' : `Plex answered ${answer.status}`, 502);
+      const container = ((answer.data ?? {}) as { MediaContainer?: { Metadata?: Json[]; Photo?: Json[] } }).MediaContainer;
+      return [...container?.Metadata ?? [], ...container?.Photo ?? []].flatMap(photo => {
+        if ((str(photo.ratingKey) ?? '').startsWith('upload://')) return [];  // A card tk.box sent
+        const link = str(photo.key) ?? '', thumb = str(photo.thumb) ?? '', path = link.startsWith('/') ? link : thumb;
+        if (/^https?:\/\//.test(link)) return [{ url: link, language: null, text: null, width: 0, height: 0 }];
+        return path.startsWith('/') ? [{ url: path, plex: path, language: null, text: null, width: 0, height: 0 }] : [];
+      });
+    });
+    const seen = new Set<string>(), rows = (await Promise.all([tmdb, own])).flat().filter(([, art]) => !seen.has(art.url) && !!seen.add(art.url));
+    return { items: rows.map(([provider, art]) => this.picture(provider, art, 'backdrop')), notes };
+  }
+
   async list(meta: Meta, season: number | null, kind: PictureKind, plex: PlexJson) {
     const type = meta.type === 'tv' || meta.type === 'collection' ? meta.type : 'movie';
     // Seasons share their show's logos, and their show's backdrops
@@ -186,21 +213,21 @@ export class ArtworkPictures {
     if (kind === 'logo') found = found.filter(([, art]) => !new URL(art.url, 'http://plex').pathname.toLowerCase().endsWith('.svg') && this.rank(art) < 3);
     // Textless (or language-neutral) first, then the rest; each group by language, then size
     found.sort(([, a], [, b]) => Number(a.text !== false) - Number(b.text !== false) || this.rank(a) - this.rank(b) || b.width - a.width);
-    const items: Picture[] = found.map(([provider, art]) => {
-      // The page loads images only from tk.box: Plex's own copies need the token, the providers' are proxied
-      // Tiles get a small copy (Plex's resizer, TMDb's w300, Fanart's preview); the original only when it's opened or cropped.
-      const tile = kind === 'backdrop' ? 480 : 300;
-      if (art.plex) {
-        const view = `${ROUTES}/plex-image?${new URLSearchParams({ p: art.plex })}`, thumb = `${ROUTES}/plex-image?${new URLSearchParams({ p: art.plex, w: String(tile) })}`;
-        return { provider, url: null, plex: art.plex, view, thumb, language: art.language ?? null, text: art.text, width: art.width, height: art.height };
-      }
-      const size = kind === 'backdrop' ? 'w1280' : 'w780';  // A smaller copy than the original is plenty to look at
-      const tmdb = art.url.startsWith(IMAGE_BASE) ? art.url.slice(IMAGE_BASE.length) : undefined;
-      const view = tmdb ? `https://image.tmdb.org/t/p/${size}${tmdb}` : art.url;
-      const thumb = art.thumb || (tmdb ? `https://image.tmdb.org/t/p/w300${tmdb}` : art.url.includes('assets.fanart.tv') ? art.url.replace('/fanart/', '/preview/') : art.url);
-      const proxied = (link: string) => `${ROUTES}/image?${new URLSearchParams({ u: link })}`;
-      return { provider, url: art.url, plex: null, view: proxied(view), thumb: proxied(thumb), language: art.language ?? null, text: art.text, width: art.width, height: art.height };
-    });
-    return { items, notes };
+    return { items: found.map(([provider, art]) => this.picture(provider, art, kind)), notes };
+  }
+  private picture(provider: string, art: Art, kind: PictureKind): Picture {
+    // The page loads images only from tk.box: Plex's own copies need the token, the providers' are proxied
+    // Tiles get a small copy (Plex's resizer, TMDb's w300, Fanart's preview); the original only when it's opened or cropped.
+    const tile = kind === 'backdrop' ? 480 : 300;
+    if (art.plex) {
+      const view = `${ROUTES}/plex-image?${new URLSearchParams({ p: art.plex })}`, thumb = `${ROUTES}/plex-image?${new URLSearchParams({ p: art.plex, w: String(tile) })}`;
+      return { provider, url: null, plex: art.plex, view, thumb, language: art.language ?? null, text: art.text, width: art.width, height: art.height };
+    }
+    const size = kind === 'backdrop' ? 'w1280' : 'w780';  // A smaller copy than the original is plenty to look at
+    const tmdb = art.url.startsWith(IMAGE_BASE) ? art.url.slice(IMAGE_BASE.length) : undefined;
+    const view = tmdb ? `https://image.tmdb.org/t/p/${size}${tmdb}` : art.url;
+    const thumb = art.thumb || (tmdb ? `https://image.tmdb.org/t/p/w300${tmdb}` : art.url.includes('assets.fanart.tv') ? art.url.replace('/fanart/', '/preview/') : art.url);
+    const proxied = (link: string) => `${ROUTES}/image?${new URLSearchParams({ u: link })}`;
+    return { provider, url: art.url, plex: null, view: proxied(view), thumb: proxied(thumb), language: art.language ?? null, text: art.text, width: art.width, height: art.height };
   }
 }

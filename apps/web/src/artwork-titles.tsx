@@ -15,7 +15,9 @@ type Title={id:string;cat:'movies'|'tv'|'collections';title:string;year?:number;
 type Pending={title:string};
 type TitlesView={titles:Title[];upload:boolean;pending:Record<string,Pending>};
 type File={name:string;thumb:string;full:string;kb:number;kept:boolean;size?:string;hash?:string;source?:string|null};
-type Section={id:string;label:string|null;pv:string;rendered:File|null;poster:File|null;logo:File|null;posters:File[];logos:File[]};
+type Section={id:string;label:string|null;pv:string;rendered:File|null;poster:File|null;logo:File|null;posters:File[];logos:File[];episodes?:Episode[]};
+// A season's title cards as last made; key is the episode's Plex ID then.
+type Episode={id:string;number:number;title:string;key:string|null;card:{thumb:string;full:string}|null;still:{thumb:string;full:string}|null};
 // generated: a streaming, chart, custom or curated collection's drawn background, kept as one file however often it's recoloured.
 type Generated={color:string;default:string;name:string;hash:string;thumb:string;full:string};
 type Detail={id:string;title:string;year?:number;key?:string;tv:boolean;no_logo:boolean;sections:Section[]};
@@ -80,15 +82,15 @@ function MakeFirst({ratingKey,dismiss}:{ratingKey:string;dismiss:()=>void}) {
 type Candidate={type:'file';f:File;cur?:boolean;x?:RemoteItem}|{type:'remote';x:RemoteItem}|{type:'backdrop';x:RemoteItem};
 function TitleEditor({id,upload}:{id:string;upload:boolean}) {
   const detail=useApi<Detail>(`/admin/artwork/title?id=${encodeURIComponent(id)}`),state=useApi<{upload:boolean;pending:Record<string,Pending>}>('/admin/artwork/state');
-  const [scope,setScope]=useState(0),[tab,setTab]=useState<Kind>('poster'),[source,setSource]=useState<'all'|'posters'|'backdrops'>('all'),[text,setText]=useState<'all'|'textless'|'text'>('all');
-  const [busy,setBusy]=useState<string>(),[error,setError]=useState(''),[crop,setCrop]=useState<{x:RemoteItem;target:[number,number]}>(),[zoom,setZoom]=useState<{src:string;label:string}>(),[adding,setAdding]=useState(false),[tint,setTint]=useState<{x:number;y:number}>();
+  const [scope,setScope]=useState(0),[tab,setTab]=useState<Kind>('poster'),[episodes,setEpisodes]=useState(false),[source,setSource]=useState<'all'|'posters'|'backdrops'>('all'),[text,setText]=useState<'all'|'textless'|'text'>('all');
+  const [busy,setBusy]=useState<string>(),[error,setError]=useState(''),[crop,setCrop]=useState<{x:RemoteItem;target:[number,number]}>(),[zoom,setZoom]=useState<{src:string;label:string}>(),[adding,setAdding]=useState(false),[tint,setTint]=useState<{x:number;y:number}>(),[picking,setPicking]=useState<{episode:Episode;label:string}>();
   const d=detail.data,section=d?.sections[Math.min(scope,d.sections.length-1)];
   // The series is the title itself (its first section), so what needs only its ID is asked alongside the details, not after.
   const sectionId=scope===0?id:section?.id;
   const live=useApi<Live>(sectionId?`/admin/artwork/title/live?id=${encodeURIComponent(sectionId)}`:undefined);
   const seriesLive=useApi<Live>(scope>0?`/admin/artwork/title/live?id=${encodeURIComponent(id)}`:undefined);
   const remoteKind=(kind:'poster'|'logo'|'backdrop')=>sectionId&&(kind!=='logo'||scope===0)?`/admin/artwork/title/remote?id=${encodeURIComponent(kind==='logo'?id:sectionId)}&kind=${kind}`:undefined;
-  const remote=useApi<Remote>(remoteKind(tab)),backdrops=useApi<Remote>(tab==='poster'?remoteKind('backdrop'):undefined);
+  const remote=useApi<Remote>(episodes?undefined:remoteKind(tab)),backdrops=useApi<Remote>(!episodes&&tab==='poster'?remoteKind('backdrop'):undefined);
   // Drawn by the engine, which may ask Plex first, so the rest of the title doesn't wait for it.
   const background=useApi<{generated:Generated|null}>(id.startsWith('collections/')?`/admin/artwork/title/background?id=${encodeURIComponent(id)}`:undefined);
   // Leaving a title lets the worker forget its previews.
@@ -107,7 +109,7 @@ function TitleEditor({id,upload}:{id:string;upload:boolean}) {
     await act('add',()=>apiFile('/admin/artwork/title/upload',{id:target().id,kind:target().kind,use:'1'},file),`Added. It’s the selected ${tab} now.`,logoOn());};
   const target=()=>({id:tab==='logo'?d!.sections[0]!.id:section!.id,kind:tab});
   // Paste an image anywhere while a title is open.
-  useEffect(()=>{const paste=(e:ClipboardEvent)=>{const file=Array.from(e.clipboardData?.files??[]).find(f=>f.type.startsWith('image/'));if(file&&!crop&&!adding){e.preventDefault();void upload$(file);}};window.addEventListener('paste',paste);return()=>window.removeEventListener('paste',paste);});
+  useEffect(()=>{const paste=(e:ClipboardEvent)=>{const file=Array.from(e.clipboardData?.files??[]).find(f=>f.type.startsWith('image/'));if(file&&!crop&&!adding&&!episodes){e.preventDefault();void upload$(file);}};window.addEventListener('paste',paste);return()=>window.removeEventListener('paste',paste);});
   if(detail.loading&&!d)return <Loading/>;
   if(detail.error||!d||!section)return <ErrorNotice message={detail.error?.message??'Title not found.'} retry={detail.reload}/>;
   const pushedState=state.data??{upload,pending:{}},changed=!!pushedState.pending[d.id],linked=!!d.key&&/^\d+$/.test(String(d.key)),verb=pushedState.upload?'Push':'Render';
@@ -164,8 +166,9 @@ function TitleEditor({id,upload}:{id:string;upload:boolean}) {
     <figcaption><span>Generated</span><span>{g.color.toUpperCase()}{g.color!==g.default?' · custom':''}</span>
       <span className="artwork-tile-tools"><button className="icon-button" aria-label="Change its colour" disabled={!!busy} onClick={e=>{const r=e.currentTarget.getBoundingClientRect();setTint({x:r.left,y:r.bottom+4});}}><Icon name="more" size={14}/></button></span></figcaption>
   </figure>;
-  const drop=(e:DragEvent)=>{const file=Array.from(e.dataTransfer.files).find(f=>f.type.startsWith('image/'));if(file){e.preventDefault();void upload$(file);}};
+  const drop=(e:DragEvent)=>{const file=Array.from(e.dataTransfer.files).find(f=>f.type.startsWith('image/'));if(file&&!episodes){e.preventDefault();void upload$(file);}};
   const remoteState=source==='backdrops'?backdrops:remote;
+  const seasonsWithCards=d.sections.flatMap((s,i)=>s.episodes?.length?[i]:[]);
   return <section className="artwork-editor" onDragOver={e=>{if(Array.from(e.dataTransfer.items).some(i=>i.kind==='file'))e.preventDefault();}} onDrop={drop}>
     <div className="source-head">
       <div><h2>{named(d.title,d.year)}</h2><p className="muted small">{d.tv?'TV show':d.id.startsWith('collections/')?'Collection':'Movie'}{linked?` · Plex ID ${d.key}`:''} · <span className={`badge ${!linked?'':changed?'warning':'ok'}`}>{!linked?'Not linked to Plex':changed?`Not ${pushedState.upload?'pushed':'rendered'}`:'Up to date'}</span></p></div>
@@ -176,19 +179,30 @@ function TitleEditor({id,upload}:{id:string;upload:boolean}) {
       </div>
     </div>
     {error&&<ErrorNotice message={error} dismiss={()=>setError('')}/>}
-    <div className="artwork-editor-layout">
-      <aside className="artwork-shots">
+    <div className={`artwork-editor-layout${episodes?' episodes':''}`}>
+      {!episodes&&<aside className="artwork-shots">
         <figure><figcaption>Current<small>{pushedState.upload?'Last pushed':'Last render'}</small></figcaption>{section.rendered?<img src={section.rendered.thumb} alt="Current artwork"/>:<div className="artwork-blank">Not {pushedState.upload?'pushed':'rendered'} yet</div>}</figure>
         <figure className={next?'next':''}><figcaption>Preview<small>{next?`After the next ${verb.toLowerCase()}`:'No changes'}</small></figcaption>
           {next?<img key={`${section.id}-${section.pv}`} src={`${ROOT}/preview?id=${encodeURIComponent(section.id)}&w=520&v=${section.pv}`} alt="Preview of the next artwork" onError={e=>{e.currentTarget.hidden=true;}}/>:<div className="artwork-blank">Pick a poster or logo to see how it would look.</div>}</figure>
-      </aside>
+      </aside>}
       <div className="artwork-picker">
         <div className="artwork-toolbar">
-          <div className="subtabs" role="tablist" aria-label="Poster or logo">{(['poster','logo'] as const).map(k=><button key={k} role="tab" aria-selected={tab===k} disabled={k==='logo'&&scope>0} title={k==='logo'&&scope>0?'Seasons use the series logo':undefined} onClick={()=>{setTab(k);if(k==='logo')setSource('all');}}>{k==='poster'?'Poster':'Logo'}</button>)}</div>
-          {d.sections.length>1&&<select aria-label="Series or season" value={scope} onChange={e=>{const i=Number(e.target.value);setScope(i);if(i>0)setTab('poster');}}>{d.sections.map((s,i)=><option key={s.id} value={i}>{s.label?seasonName(s.label):'Series'}</option>)}</select>}
-          {tab==='poster'&&<div className="toggle-group" role="radiogroup" aria-label="Show">{([['all','All'],['posters','Posters'],['backdrops','Backdrops']] as const).map(([k,label])=><button key={k} type="button" role="radio" aria-checked={source===k} onClick={()=>setSource(k)}>{label}</button>)}</div>}
-          {tab==='poster'&&source!=='backdrops'&&<select aria-label="Posters with or without text" value={text} onChange={e=>setText(e.target.value as typeof text)}><option value="all">With or without text</option><option value="textless">Without text</option><option value="text">With text</option></select>}
+          <div className="subtabs" role="tablist" aria-label="Poster, logo or episodes">{(['poster','logo'] as const).map(k=><button key={k} role="tab" aria-selected={!episodes&&tab===k} disabled={k==='logo'&&scope>0} title={k==='logo'&&scope>0?'Seasons use the series logo':undefined} onClick={()=>{setEpisodes(false);setTab(k);if(k==='logo')setSource('all');}}>{k==='poster'?'Poster':'Logo'}</button>)}
+            {seasonsWithCards.length>0&&<button role="tab" aria-selected={episodes} onClick={()=>{setEpisodes(true);setTab('poster');if(!d.sections[scope]?.episodes?.length)setScope(seasonsWithCards.at(-1)!);}}>Episodes</button>}</div>
+          {d.sections.length>1&&<select aria-label="Series or season" value={scope} onChange={e=>{const i=Number(e.target.value);setScope(i);if(i>0)setTab('poster');}}>{d.sections.map((s,i)=>(!episodes||s.episodes?.length)&&<option key={s.id} value={i}>{s.label?seasonName(s.label):'Series'}</option>)}</select>}
+          {!episodes&&tab==='poster'&&<div className="toggle-group" role="radiogroup" aria-label="Show">{([['all','All'],['posters','Posters'],['backdrops','Backdrops']] as const).map(([k,label])=><button key={k} type="button" role="radio" aria-checked={source===k} onClick={()=>setSource(k)}>{label}</button>)}</div>}
+          {!episodes&&tab==='poster'&&source!=='backdrops'&&<select aria-label="Posters with or without text" value={text} onChange={e=>setText(e.target.value as typeof text)}><option value="all">With or without text</option><option value="textless">Without text</option><option value="text">With text</option></select>}
         </div>
+        {episodes?<div className="artwork-gallery backdrops" aria-busy={!!busy}>{(section.episodes??[]).map(e=>{const name=`E${e.number}${e.title?` · ${e.title}`:''}`;
+          return <figure key={e.number} className="artwork-tile backdrop">
+            <button className="artwork-tile-pick" disabled={!e.card} aria-label={`View ${name} larger`} onClick={()=>e.card&&setZoom({src:e.card.full,label:name})}>
+              {e.card?<img src={e.card.thumb} alt="" loading="lazy" decoding="async"/>:<span className="artwork-blank">No card yet</span>}{busy===`e:${e.number}`&&<span className="artwork-tile-wait"><span className="spinner"/></span>}</button>
+            <figcaption><span>{name}</span><span/>
+              <span className="artwork-tile-tools"><button className="icon-button" aria-label={`Change ${name}’s picture`} title={e.key?'Change its picture':'Not linked to Plex'} disabled={!!busy||!e.key}
+                onClick={()=>setPicking({episode:e,label:`${d.title} ${section.label?seasonName(section.label):''} E${e.number}`})}><Icon name="image" size={14}/></button>
+                <button className="icon-button" aria-label={`Make ${name} again`} title={e.key?`Make again and ${pushedState.upload?'send to Plex':'render'}`:'Not linked to Plex'} disabled={!!busy||!e.key}
+                onClick={()=>void act(`e:${e.number}`,async()=>{openConsole(await api<Job>('/admin/artwork/jobs','POST',{kind:'episode',ratingKey:e.key,title:`${d.title} ${section.label?seasonName(section.label):''} E${e.number}`}));},'Queued. Follow it in the Console.')}><Icon name="restart" size={14}/></button></span></figcaption>
+          </figure>;})}</div>:<>
         <p className="muted small">{source==='backdrops'?'Pick a wide image and crop a poster out of it.':`Click a ${tab} to try it and compare Current with Preview. Drop or paste your own image anywhere here.`}</p>
         {source!=='backdrops'&&<div className={`artwork-gallery ${tab}s`} aria-busy={!!busy}>
           <button className="artwork-add" disabled={!!busy} onClick={()=>setAdding(true)}><b>+</b><span>Add your own</span><small>Upload, link or drop</small></button>
@@ -201,14 +215,53 @@ function TitleEditor({id,upload}:{id:string;upload:boolean}) {
         {(source!=='posters'&&tab==='poster')&&wide.length>0&&<>{source==='all'&&<h3 className="small">Backdrops ({wide.length}) · click one to crop a poster from it</h3>}<div className="artwork-gallery backdrops">{wide.map(tile)}</div></>}
         {remoteState.error&&<ErrorNotice message={`Couldn’t search online: ${remoteState.error.message}`} retry={remoteState.reload}/>}
         {!remoteState.loading&&!remoteState.error&&remoteState.data&&!remoteState.data.items.length&&<p className="muted small">{source==='backdrops'?'No backdrops found.':'Nothing found online for this one.'}</p>}
-        {!!remote.data?.notes.length&&<p className="muted small">Some sources didn’t answer: {remote.data.notes.join(' · ')}</p>}
+        {!!remote.data?.notes.length&&<p className="muted small">Some sources didn’t answer: {remote.data.notes.join(' · ')}</p>}</>}
       </div>
     </div>
     {adding&&<AddOwn kind={tab} onClose={()=>setAdding(false)} file={file=>{setAdding(false);void upload$(file);}} link={url=>{setAdding(false);void act('add',()=>api('/admin/artwork/title/import','POST',{...target(),url,use:true}),`Added. It’s the selected ${tab} now.`,logoOn());}}/>}
     {crop&&<Crop item={crop.x} target={crop.target} onClose={()=>setCrop(undefined)} use={box=>{const x=crop.x;setCrop(undefined);void act(`r:${sourceOf(x)}`,()=>api('/admin/artwork/title/import','POST',{id:section.id,kind:'poster',...(x.plex?{plex:x.plex}:{url:x.url}),use:true,crop:box}),'Cropped. It’s the selected poster now.');}}/>}
     {zoom&&<Modal title={zoom.label} onClose={()=>setZoom(undefined)}><img className="artwork-zoom" src={zoom.src} alt=""/></Modal>}
+    {picking&&<EpisodePicture episode={picking.episode} label={picking.label} onClose={()=>setPicking(undefined)} done={()=>{setPicking(undefined);detail.reload();}}/>}
     {tint&&g&&<BackgroundColor at={tint} color={g.color} fallback={g.default} onUse={recolor} onClose={()=>setTint(undefined)}/>}
   </section>;
+}
+// An episode card's picture: TMDb's stills of the episode, what Plex lists for it, or your own. Choosing one makes the
+// card again on it straight away (one job, followed in the Console).
+function EpisodePicture({episode,label,onClose,done}:{episode:Episode;label:string;onClose:()=>void;done:()=>void}) {
+  const pictures=useApi<Remote>(`/admin/artwork/title/episode/pictures?id=${encodeURIComponent(episode.id)}`);
+  const [busy,setBusy]=useState<string>(),[error,setError]=useState(''),[adding,setAdding]=useState(false),[zoom,setZoom]=useState<RemoteItem>();
+  type Made={job:Job;warning:string|null};
+  const use=async(key:string,work:()=>Promise<Made>)=>{
+    if(busy)return;setBusy(key);setError('');
+    try{const r=await work();if(r.warning)toast.warning(r.warning);else toast.success('Picture changed. The card is being made again; follow it in the Console.');openConsole(r.job);done();}
+    catch(e){setError((e as Error).message);}finally{setBusy(undefined);}
+  };
+  const pick=(x:RemoteItem)=>void use(x.plex??x.url??'',()=>api<Made>('/admin/artwork/title/episode/picture','POST',{id:episode.id,...(x.plex?{plex:x.plex}:{url:x.url})}));
+  const items=pictures.data?.items??[];
+  return <Modal title={`${label} · picture`} onClose={onClose} variant="wide">
+    <div className="form-stack">
+      {error&&<ErrorNotice message={error} dismiss={()=>setError('')}/>}
+      <div className="artwork-gallery backdrops" aria-busy={!!busy}>
+        <button className="artwork-add" disabled={!!busy} onClick={()=>setAdding(true)}><b>+</b><span>Add your own</span><small>Upload or link</small></button>
+        {episode.still&&<figure className="artwork-tile backdrop live"><button className="artwork-tile-pick" aria-label="View the picture in use larger" onClick={()=>setZoom({provider:'In use',url:null,plex:null,view:episode.still!.full,thumb:episode.still!.thumb,width:0,height:0})}>
+          <img src={episode.still.thumb} alt="" decoding="async"/><span className="badge live">In use</span></button><figcaption><span>In use</span><span/></figcaption></figure>}
+        {items.map(x=><figure key={x.plex??x.url} className="artwork-tile backdrop">
+          <button className="artwork-tile-pick" disabled={!!busy} aria-label={`Use this picture from ${x.provider}`} onClick={()=>pick(x)}>
+            <img src={x.thumb} alt="" loading="lazy" decoding="async" onError={e=>{if(e.currentTarget.src!==new URL(x.view,location.href).href)e.currentTarget.src=x.view;}}/>
+            {busy===(x.plex??x.url)&&<span className="artwork-tile-wait"><span className="spinner"/></span>}</button>
+          <figcaption><span>{x.provider}</span><span>{x.width?`${x.width}×${x.height}`:''}</span>
+            <span className="artwork-tile-tools"><button className="icon-button" aria-label="View larger" onClick={()=>setZoom(x)}><Icon name="expand" size={14}/></button></span></figcaption>
+        </figure>)}
+        {pictures.loading&&Array.from({length:4},(_,i)=><div key={i} className="skeleton artwork-skeleton"/>)}
+      </div>
+      {pictures.error&&<ErrorNotice message={`Couldn’t look for pictures: ${pictures.error.message}`} retry={pictures.reload}/>}
+      {!pictures.loading&&!pictures.error&&!items.length&&<p className="muted small">Nothing found for this episode. Add your own.</p>}
+      {!!pictures.data?.notes.length&&<p className="muted small">Some sources didn’t answer: {pictures.data.notes.join(' · ')}</p>}
+    </div>
+    {adding&&<AddOwn kind="still" onClose={()=>setAdding(false)} file={file=>{setAdding(false);void use('add',()=>apiFile<Made>('/admin/artwork/title/episode/upload',{id:episode.id},file));}}
+      link={url=>{setAdding(false);void use('add',()=>api<Made>('/admin/artwork/title/episode/picture','POST',{id:episode.id,url}));}}/>}
+    {zoom&&<Modal title={zoom.provider} onClose={()=>setZoom(undefined)}><img className="artwork-zoom" src={zoom.view} alt=""/></Modal>}
+  </Modal>;
 }
 // Right-click on the Generated tile: draw the background again in another colour, or its default. It replaces the one
 // before rather than adding a tile, and becomes the poster. Rendered in the top layer, like the library's menus.
@@ -228,11 +281,11 @@ function BackgroundColor({at,color,fallback,onUse,onClose}:{at:{x:number;y:numbe
       <button disabled={color===fallback} title={`Default: ${fallback.toUpperCase()}`} onClick={()=>onUse(null)}>Reset to default</button></div>
   </div>;
 }
-function AddOwn({kind,onClose,file,link}:{kind:Kind;onClose:()=>void;file:(file:Blob)=>void;link:(url:string)=>void}) {
+function AddOwn({kind,onClose,file,link}:{kind:Kind|'still';onClose:()=>void;file:(file:Blob)=>void;link:(url:string)=>void}) {
   const [url,setUrl]=useState(''),input=useRef<HTMLInputElement>(null);
-  return <Modal title={`Add your own ${kind}`} onClose={onClose}>
+  return <Modal title={`Add your own ${kind==='still'?'picture':kind}`} onClose={onClose}>
     <div className="form-stack">
-      <p className="muted small">{kind==='poster'?'Textless posters work best: the layout adds the logo.':'Transparent PNG logos work best.'} Up to 25 MB.</p>
+      <p className="muted small">{kind==='still'?'A wide frame from the episode works best.':kind==='poster'?'Textless posters work best: the layout adds the logo.':'Transparent PNG logos work best.'} Up to 25 MB.</p>
       <div className="button-row"><button className="primary" onClick={()=>input.current?.click()}>Choose a file</button><input ref={input} type="file" accept="image/*" hidden onChange={e=>{const f=e.target.files?.[0];if(f)file(f);}}/></div>
       <form className="setting-line" onSubmit={e=>{e.preventDefault();if(url.trim())link(url.trim());}}><input className="grow" type="url" placeholder="Or paste an image address (https://…)" value={url} onChange={e=>setUrl(e.target.value)}/><button disabled={!url.trim()}>Add</button></form>
     </div>
