@@ -56,7 +56,9 @@ export const defaultUnpacker: Unpacker = {
 // What Plex holds (the plex-index module, the owner's grant): a movie, a show's seasons, and the episodes of a show
 // the library follows (`season:episode`). `ready` reads it when it hasn't been yet; false when it can't.
 export type PlexHolds = { has(tmdbId: number): boolean; ready(): Promise<boolean>; showSeasons?(tmdbId: number, tvdbId?: number): { has(season: number): boolean; readonly size: number } | undefined;
-  showEpisodes?(tmdbId: number, tvdbId?: number): ReadonlySet<string> | undefined };
+  showEpisodes?(tmdbId: number, tvdbId?: number): ReadonlySet<string> | undefined;
+  // A movie's added date in Plex (ms), kept through an upgrade.
+  movieAddedAt?(tmdbId: number): number | undefined };
 // What the library is after and has for a title (library.state), for other modules. `have` (services/wanted.ts): a
 // tk.box file, else Plex holding it, else none. A show's `have` is per season below, counting episodes by that rule;
 // its own is the best of them. `total` counts the episodes had or aired and monitored (showCounts), as Admin › Shows does.
@@ -110,7 +112,8 @@ type SendPayload = { grabId: number; link: string };
 type GrabPayload = { grabId: number; from?: string };
 // One Plex scan for a folder's new files (`fileIds`, a pack's season folder), each then announced as imported.
 type FilePayload = { fileId: number; fileIds?: number[] };
-type UpgradePayload = { fileId: number; resurface: boolean };
+// `addedAt`: the movie's added date in Plex before the upgrade, put back after it (unless `resurface`).
+type UpgradePayload = { fileId: number; resurface: boolean; addedAt?: number };
 
 const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 // How long to give Plex to scan an upgrade in before following it up (poster, Recently Added), and between looks after.
@@ -173,8 +176,8 @@ export class Library {
     store: LibraryStore; queue: QueueApi; indexers: IndexersApi; downloaders: DownloadersApi; titles: Pick<TmdbTitles, 'get'>;
     plex: PlexHolds; importer: LibraryImporter; scan: (folder: string) => Promise<boolean>; emit: Emit;
     // An upgrade, once Plex has its file named `fileName` ('waiting' until then): its poster is checked, and with
-    // `resurface` a movie moves to the top of Plex's Recently Added.
-    upgraded?: (title: LibraryTitle, fileName: string, resurface: boolean) => Promise<'done' | 'waiting'>;
+    // `resurface` a movie moves to the top of Plex's Recently Added, else it keeps `addedAt` (ms), its date before.
+    upgraded?: (title: LibraryTitle, fileName: string, resurface: boolean, addedAt?: number) => Promise<'done' | 'waiting'>;
     log: (message: string, detail?: Record<string, unknown>) => void; now?: () => number; unpacker?: Unpacker;
     // TVmaze's exact air times (providers/tvmaze.ts); without it, or when it fails, TMDB's day decides.
     airings?: (ids: { tvdbId?: number; imdbId?: string }) => Promise<TvmazeAiring[]>;
@@ -1194,10 +1197,12 @@ export class Library {
       const byFolder = new Map<string, number[]>();
       for (const f of files) byFolder.set(dirname(f.path), [...byFolder.get(dirname(f.path)) ?? [], f.fileId]);
       for (const ids of byFolder.values()) this.deps.queue.enqueue('plex-scan', `file:${ids[0]}`, { fileId: ids[0]!, ...(ids.length > 1 ? { fileIds: ids } : {}) });
-      // An upgrade: its poster is checked once Plex has it, and an early copy made real moves up Recently Added.
+      // An upgrade: its poster is checked once Plex has it, and an early copy made real moves up Recently Added; any
+      // other movie keeps its place there.
       if (result.replaced.length) {
         const fileId = files[0]!.fileId, resurface = wasEarly && title.kind === 'movie' && !EARLY_COPIES.has(this.store.file(fileId)!.quality);
-        this.deps.queue.enqueue('plex-upgraded', `file:${fileId}`, { fileId, resurface } satisfies UpgradePayload, { runAt: now + UPGRADE_EVERY, maxAttempts: 10 });
+        const addedAt = title.kind === 'movie' && !resurface ? this.deps.plex.movieAddedAt?.(title.tmdbId) : undefined;
+        this.deps.queue.enqueue('plex-upgraded', `file:${fileId}`, { fileId, resurface, ...(addedAt ? { addedAt } : {}) } satisfies UpgradePayload, { runAt: now + UPGRADE_EVERY, maxAttempts: 10 });
       }
       this.grabChanged(grab);
       // An upgrade: the files it replaced are gone.
@@ -1321,10 +1326,10 @@ export class Library {
   // An upgrade, once Plex has the new file: its poster is checked, and an early copy made real moves to the top of
   // Recently Added.
   private async upgraded(item: QueueItem<UpgradePayload>): Promise<Outcome> {
-    const file = this.store.file(item.payload.fileId), title = file && this.store.title(file.titleId), { resurface } = item.payload;
+    const file = this.store.file(item.payload.fileId), title = file && this.store.title(file.titleId), { resurface, addedAt } = item.payload;
     if (!file || !title || !this.deps.upgraded) return done();
     try {
-      if (await this.deps.upgraded(title, file.path.split(/[\\/]/).pop()!, resurface) === 'done') {
+      if (await this.deps.upgraded(title, file.path.split(/[\\/]/).pop()!, resurface, addedAt) === 'done') {
         if (resurface) this.deps.log('library: an upgraded early release is back in Recently Added', { title: title.id, path: file.path });
         return done();
       }
