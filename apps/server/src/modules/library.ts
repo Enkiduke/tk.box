@@ -12,7 +12,8 @@ import type { PlexIndex } from '../services/plex-index.js';
 import { registerLibraryAdmin, type LibrarySources, type RequestReads } from '../library-api.js';
 import type { QueueApi } from '../services/queue.js';
 import { Tvmaze } from '../providers/tvmaze.js';
-import { showAirings, type ShowAirings } from '../services/wanted.js';
+import { homeReleaseDay, showAirings, type ShowAirings } from '../services/wanted.js';
+import { EARLY_COPIES } from '../lib/quality.js';
 
 const SWEEP_MINUTES = SWEEP_EVERY / 60000, CHECK_MS = 30000, SEEDING_MINUTES = 60, LIVE_SHARED_MS = 4000;
 
@@ -20,7 +21,9 @@ type Deps = { queue: QueueApi; indexers: IndexersApi & { feedEvery?: (minutes: (
   // Which collections downloaded each movie (Admin › Manage's Source column).
   artwork?: { collectionMovies(): Map<number, string[]>;
     // The status banners read the shows' air days from here, so they agree with when the library grabs.
-    useAirings?(read: () => Record<string, ShowAirings>): void };
+    useAirings?(read: () => Record<string, ShowAirings>): void;
+    // A cam's status banner reads its home release day from here.
+    useHomeReleases?(read: () => Record<string, string>): void };
   // What Plex holds (the plex-index module), shared with requests.
   plexIndex: PlexIndex };
 
@@ -94,6 +97,10 @@ export const libraryModule = defineModule({
         return [String(tmdbId), showAirings(episodes.map(e => ({ ...e, held: e.hasFile || !!plex?.has(`${e.season}:${e.episode}`) })), now)];
       }));
     });
+    artwork?.useHomeReleases?.(() => Object.fromEntries(store.allMovies().flatMap(m => {
+      const day = m.fileQuality && EARLY_COPIES.has(m.fileQuality) ? homeReleaseDay(m.released) : undefined;
+      return day ? [[String(m.tmdbId), day]] : [];
+    })));
     const sources: LibrarySources ={ requests: () => requestReads, ...(artwork ? { collections: () => artwork.collectionMovies() } : {}) };
     // Match: filing a show under a TVDB series (lib/season-map.ts), with the TVDB key from Admin › Connections.
     registerShowMatch(routes, library, new Tvdb(() => serviceKeys.providers().tvdb));

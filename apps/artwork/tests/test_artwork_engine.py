@@ -1812,6 +1812,25 @@ class SafeguardTests(unittest.TestCase):
 class BannerPickTests(unittest.TestCase):
     TODAY = date(2026, 11, 20)
 
+    def cam_banner(self, path, homes, style=None):
+        engine = sp.Artwork.__new__(sp.Artwork)
+        engine.home_releases, engine.identify = homes, lambda item: None
+        item = {"type": "movie", "tmdb_id": 1538497, "media": {"files": [path]}}
+        return sp.Artwork.movie_banner(engine, item, style or sp.Style(badges=("status_banner",)))
+
+    def test_cam_movie_banner(self):
+        cam = "/movies/Hexed (2026) {tmdb-1538497}/Hexed (2026) {tmdb-1538497} [CAM][AC3 2.0][x264]-DKS.mkv"
+        self.assertEqual(self.cam_banner(cam, {"1538497": "2026-12-30"}), {"category": "home_release", "season": None, "episode": None, "date": "2026-12-30"})
+        self.assertEqual(self.cam_banner(cam, {})["category"], "home_release_unknown")
+        self.assertIsNone(self.cam_banner(cam.replace("[CAM]", "[WEBDL-1080p]"), {"1538497": "2026-12-30"}), "not a cam")
+        off = sp.Style(badges=("status_banner",), status_banners={"home_release_unknown": {"enabled": False}})
+        self.assertIsNone(self.cam_banner(cam, {}, off))
+        style = sp.Style(badges=("audience_score", "status_banner"), status_banner_date_format="dd/mmm")
+        layers = sp.badge_layers({"type": "movie", "media": {"files": [cam], "audience": 7.2, "banner": self.cam_banner(cam, {"1538497": "2026-12-30"})}}, style, Path("."))
+        self.assertEqual([layer.get("banner") or layer["id"] for layer in layers], ["HOME RELEASE 30/DEC"], "the banner replaces the audience score")
+        layers = sp.badge_layers({"type": "movie", "media": {"files": [cam], "audience": 7.2}}, style, Path("."))
+        self.assertEqual([layer["id"] for layer in layers], ["audience_score"])
+
     def pick(self, last, seasons):
         data = {"status": "Returning Series", "last_episode_to_air": last, "seasons": seasons}
         return sp.banner_pick(data, None, self.TODAY, sp.banner_settings(()))["category"]

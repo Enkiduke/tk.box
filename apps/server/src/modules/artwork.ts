@@ -62,7 +62,9 @@ export const artworkModule = defineModule({
         // Which collections downloaded each movie (Admin › Manage's Source column), and the downloads kept off Recently added.
         collectionMovies: () => engine.collectionMovies(), hiddenFromRecent: () => engine.hiddenFromRecent(),
         // The library's shows' air days, for the status banners (the library module hands them over).
-        useAirings: (read: Parameters<ArtworkEngine['useAirings']>[0]) => engine.useAirings(read) },
+        useAirings: (read: Parameters<ArtworkEngine['useAirings']>[0]) => engine.useAirings(read),
+        // The library's cams' home release days, for their status banner.
+        useHomeReleases: (read: Parameters<ArtworkEngine['useHomeReleases']>[0]) => engine.useHomeReleases(read) },
       start() { if (!preview()) schedule.start(); },
       stop() { schedule.close(); worker.close(); engine.close(); }
     };

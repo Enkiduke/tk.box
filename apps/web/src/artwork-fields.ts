@@ -60,9 +60,10 @@ const stroke = (p: string, max: number, when: (v: V) => boolean, note?: string):
     { k: `${p}color`, label: 'Color', color: true, when: on }] };
 };
 
-export const BADGE_NAMES: [string, string][] = [['gradient_top', 'Top gradient'], ['resolution', 'Resolution'], ['edition', 'Edition'], ['codec', 'Audio codec'], ['audience_score', 'Audience score'], ['status_banner', 'Status banner (TV)']];
+export const BADGE_NAMES: [string, string][] = [['gradient_top', 'Top gradient'], ['resolution', 'Resolution'], ['edition', 'Edition'], ['codec', 'Audio codec'], ['audience_score', 'Audience score'], ['status_banner', 'Status banner']];
 export const BANNER_CATEGORIES: [string, string][] = [['new_show', 'New show'], ['new_season', 'New season soon'], ['new_season_started', 'New season started'], ['upcoming_episode', 'Upcoming episode'], ['new_episode', 'New Episode'],
-  ['upcoming_finale', 'Upcoming finale'], ['season_finale', 'Season finale out'], ['final_episode', 'Final episode out'], ['returning', 'Returning'], ['ended', 'Ended'], ['canceled', 'Canceled']];
+  ['upcoming_finale', 'Upcoming finale'], ['season_finale', 'Season finale out'], ['final_episode', 'Final episode out'], ['returning', 'Returning'], ['ended', 'Ended'], ['canceled', 'Canceled'],
+  ['home_release', 'CAM: home release'], ['home_release_unknown', 'CAM: no home date']];
 const badge = (name: string, label: string): Field => ({ k: 'badges', label, badge: name });
 const TEXT_STYLE = 'Text color, case, stroke and shadow are set in Badges, shared by Resolution and Edition.';
 const ART_STYLE = 'Shadow is set in Badges, shared by Edition, Audio codec and Audience score.';
@@ -123,7 +124,7 @@ export const POSTER_LAYERS: Layer[] = [
     { name: 'Score', fields: [
       { k: 'audience_score_font_size', label: 'Text size', min: 10, max: 200, step: 1, when: badgeOn('audience_score') },
       { k: 'audience_score_text_color', label: 'Text color', color: true, when: badgeOn('audience_score') }] }] },
-  { id: 'banner', label: 'Status banner', icon: 'flag', posterOnly: true, tv: true, show: badge('status_banner', 'Status banner'), sections: [
+  { id: 'banner', label: 'Status banner', icon: 'flag', posterOnly: true, show: badge('status_banner', 'Status banner'), sections: [
     { name: 'Categories', fields: [
       { k: 'status_banners', label: 'Category', banners: true, when: bannerOn },
       { k: 'status_banner_date_format', label: 'Date format', text: 'ddd dd/mm', when: bannerOn },

@@ -52,6 +52,8 @@ function fileOrPlex(item: { file?: { quality: Quality; preHome?: boolean }; inPl
 }
 
 const dayStart = (day: string | undefined) => { const at = day ? Date.parse(`${day}T00:00:00Z`) : NaN; return Number.isFinite(at) ? at : undefined; };
+// The day of the home release, as TMDB gives it (YYYY-MM-DD): the digital or physical release, whichever is first.
+export const homeReleaseDay = (released: Released) => [released.digital, released.physical].filter((d): d is string => !!d).sort()[0];
 // When the movie can be had at home: its digital release, or its physical one when that came first.
 export function homeRelease(released: Released) {
   const digital = dayStart(released.digital), physical = dayStart(released.physical);

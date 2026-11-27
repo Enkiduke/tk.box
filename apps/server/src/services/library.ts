@@ -11,7 +11,7 @@ import { EARLY_COPIES, rank } from '../lib/quality.js';
 import { imdbNumber, inShowNumbering, normaliseTitle, parseRelease, type ParsedRelease, type ShowSeries, type ShowTitle } from '../lib/release-name.js';
 import { cleanSeasonMap, seasonClash, tmdbSeasonOf, tvdbSeasonOf, type ShowMatch } from '../lib/season-map.js';
 import { done, fail, retry, type Outcome, type QueueApi, type QueueItem, type HandlerContext } from './queue.js';
-import { beforeCinemas, episodeAiredAt, grabbedBeforeHome, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
+import { beforeCinemas, episodeAiredAt, grabbedBeforeHome, homeReleaseDay, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
   showScopes, type EpisodeFact, type ShowScope, type Wanted } from './wanted.js';
 import { findVideos, type LibraryImporter, type ShowImport } from './library-import.js';
 import { rarSets, unpack, unpackFolder } from './unpack.js';
@@ -567,7 +567,7 @@ export class Library {
   private context(title: LibraryTitle): PickContext {
     const s = this.store.settings();
     const now = this.now(), notOut = title.kind === 'movie' && !title.earlyCopies && !isOut(title.released, now);
-    const home = [title.released.digital, title.released.physical].filter((d): d is string => !!d).sort()[0];
+    const home = homeReleaseDay(title.released);
     return { profile: this.profile(title), formats: this.store.formats(), settings: { earlyCopies: title.kind === 'movie' && title.earlyCopies, protocol: s.protocol, properDays: s.properDays },
       blocklist: this.store.blocklist(title.id), now, ...(notOut ? { notOut: home ? `not out at home until ${home}` : 'not out at home yet' } : {}) };
   }

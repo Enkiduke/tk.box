@@ -71,7 +71,7 @@ EDITIONS = (("IMAX", r"\{edition-IMAX[^}]*\}"), ("Unrated-Edition", r"\{edition-
 CAM = r"(?:^|[\\\/\[\]\(\)\s._-])(CAMRIP|TELESYNC|TELECINE|WORKPRINT|SCREENER|DVDSCR|BDSCR|SYNCUP|CAM|TS|TC|WP|SCR|DDC|R5|R6)(?:$|[\\\/\[\]\(\)\s._-])"
 RESOLUTION_FILES = {"480p": "SD", "576p": "SD", "720p": "HD", "1080p": "FHD", "4k": "UHD"}
 # The status banner (the `status_banner` badge), after TSSK (TV Show Status for Kometa): a bar of text along the bottom of a show's poster
-# for the one thing most worth saying about it. Per category: text, text color, backdrop color (False = none), days of its window
+# for the one thing most worth saying about it; on a movie's, only for a cam (home_release). Per category: text, text color, backdrop color (False = none), days of its window
 # (None = no window) and weight. {season}, {episode} and {date} in the text are the event's own. The heaviest weight wins, the earlier
 # category on a tie. Upcoming events count days ahead, recent ones days back; all of it overridable in the layout's `status_banners`.
 BANNERS = {"new_show": ("RECENTLY ADDED", "#FFFFFF", "#EB3233", 7, 50),
@@ -84,7 +84,10 @@ BANNERS = {"new_show": ("RECENTLY ADDED", "#FFFFFF", "#EB3233", 7, 50),
            "final_episode": ("FINAL EPISODE", "#000000", "#FFB902", 7, 30),
            "returning": ("R E T U R N I N G", "#FF9000", False, None, 10),
            "ended": ("E N D E D", "#00FF3D", False, None, 10),
-           "canceled": ("C A N C E L E D", "#EB3233", False, None, 10)}
+           "canceled": ("C A N C E L E D", "#EB3233", False, None, 10),
+           # A movie whose file is a cam (CAM): when it comes out at home (tk.box's digital or physical day), or that it isn't dated yet
+           "home_release": ("HOME RELEASE {date}", "#000000", "#E23133", None, 10),
+           "home_release_unknown": ("HOME RELEASE TBA", "#000000", "#E23133", None, 10)}
 BANNER_KEYS = ("text", "color", "backdrop", "opacity", "days", "weight", "enabled")
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
@@ -1062,6 +1065,8 @@ def badge_layers(item, style, base):
         return text.upper() if style.badge_text_transform == "uppercase" else text.lower() if style.badge_text_transform == "lowercase" else text
 
     layers += [{"gradient": side, "h": "fill", "v": side, "x": 0, "y": 0} for side in gradient_sides(style.badges)]
+    # A cam's banner takes the bottom of the poster: the codec and audience score that sit there are left off
+    cam_banner = movie and "status_banner" in style.badges and bool(media.get("banner"))
     shifted = False
     if "resolution" in style.badges:
         cam = movie and any(re.search(CAM, path, re.I) for path in files)
@@ -1076,18 +1081,18 @@ def badge_layers(item, style, base):
             add("edition", edition, x=second)
         elif edition:
             label("edition", words("edition", edition, EDITION_LABELS.get(edition) or edition.replace("-", " ")), x=second)
-    if "codec" in style.badges and movie:
+    if "codec" in style.badges and movie and not cam_banner:
         key = codec_key(files)
         if key:
             add("codec", key, v="bottom")
     rating = media.get("audience")
-    if "audience_score" in style.badges and rating is not None:
+    if "audience_score" in style.badges and rating is not None and not cam_banner:
         tier = next(name for floor, (_, name) in zip(AUDIENCE_SCORE_TIERS + (0,), AUDIENCE_TIERS) if rating >= floor)
         art = root / "audience_score" / f"audience_score_{tier}.png"
         layers.append({"h": "right", "v": "bottom", "x": margin, "y": margin, "text": f"{rating:.1f}", "id": "audience_score",
                        "font": local_path(style.audience_score_font_file, base) if style.audience_score_font_file else root / "fonts" / "centurygothic_bold.ttf",
                        **({"file": art} if art.is_file() else {"fill": AUDIENCE_COLORS[tier]})})
-    if "status_banner" in style.badges and item.get("type") == "tv" and media.get("banner"):
+    if "status_banner" in style.badges and media.get("banner"):
         layer = banner_layer(media["banner"], style, base)
         if layer["banner"]:
             layers.append({**layer, "id": "banner"})
@@ -1800,6 +1805,8 @@ class Artwork(Metadata):
         self.logo_lock, self.logo_locks, self.show_logos = threading.Lock(), {}, {}
         # tk.box's library shows' air days by TMDB id (with_airings), so the banners agree with when it grabs
         self.airings = config.get("airings") or {}
+        # tk.box's library movies with a cam on disk: their home release day by TMDB id, for the cam's status banner
+        self.home_releases = config.get("home_releases") or {}
 
     def generated_poster(self, item, style, label, bundled, remote, fallback=None):
         """Poster inputs for a collection the engine draws itself: a logo (a logo file in the collection's folder, else
@@ -1967,6 +1974,19 @@ class Artwork(Metadata):
         added = (item.get("media") or {}).get("added")
         return banner_pick(self.show_details(item), pacific_day(added) if added else None, pacific_day(), banner_settings(style.status_banners))
 
+    def movie_banner(self, item, style):
+        """A cam's status banner: its home release day from tk.box's library (home_releases), else TBA. None for any other
+        movie, or with the category turned off."""
+        files = (item.get("media") or {}).get("files") or []
+        if not any(re.search(CAM, path, re.I) for path in files):
+            return None
+        self.identify(item)
+        day = to_date(self.home_releases.get(str(item.get("tmdb_id"))))
+        category = "home_release" if day else "home_release_unknown"
+        if not banner_settings(style.status_banners)[category]["enabled"]:
+            return None
+        return {"category": category, "season": None, "episode": None, "date": day.isoformat() if day else None}
+
     def badge_facts(self, item, style):
         """Fill item['media'] with what the enabled badges need beyond the Plex listing."""
         if not style.badges or item.get("season") is not None:
@@ -1980,6 +2000,8 @@ class Artwork(Metadata):
                     media["resolution"] = self.plex.show_resolution(item["rating_key"])
                 if "status_banner" in style.badges:
                     media["banner"] = self.show_banner(item, style)
+            elif item["type"] == "movie" and "status_banner" in style.badges:
+                media["banner"] = self.movie_banner(item, style)
         except (ValueError, RuntimeError, ET.ParseError) as error:
             print(f"WARN {item.get('title', item.get('rating_key', '?'))}: badge data: {error}", file=sys.stderr)
 

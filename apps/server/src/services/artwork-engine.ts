@@ -35,9 +35,10 @@ const MAX_LINES = 5000, SAVED_LINES = 2000;
 // The engine's config for one run. Library titles come from the signed-in administrator's view of Plex, because the
 // engine matches its per-library layouts by title. Credentials are never written into it.
 // `airings`: the library's shows' last and next episodes and season starts, by TMDB id (wanted.ts showAirings), which
-// the engine's status banners use over TMDB's.
+// the engine's status banners use over TMDB's. `homeReleases`: the home release day of each library movie with a cam on
+// disk, by TMDB id, for the cam's status banner.
 export function artworkConfig(settings: ArtworkSettings, layouts: Record<string, Record<string, unknown>>, libraries: ArtworkLibrary[], paths: Pick<Paths, 'plexUrl' | 'cacheDir'>, collections?: ArtworkCollections,
-  airings?: Record<string, ShowAirings>) {
+  airings?: Record<string, ShowAirings>, homeReleases?: Record<string, string>) {
   const title = (id: string) => libraries.find(l => l.key === id)?.title, f = collections?.franchise;
   return {
     plex: { url: paths.plexUrl, libraries: settings.libraries, upload: settings.upload, upload_logo: settings.uploadLogo, include_seasons: settings.includeSeasons,
@@ -51,7 +52,8 @@ export function artworkConfig(settings: ArtworkSettings, layouts: Record<string,
     layouts,
     // Which collections are custom ones, for their posters.
     ...(collections?.definitions ? { collections: collections.definitions } : {}),
-    ...(airings && Object.keys(airings).length ? { airings } : {})
+    ...(airings && Object.keys(airings).length ? { airings } : {}),
+    ...(homeReleases && Object.keys(homeReleases).length ? { home_releases: homeReleases } : {})
   };
 }
 // The engine's provider keys, from Admin › Connections (service keys).
@@ -114,6 +116,9 @@ export class ArtworkEngine {
   // The library's show airings for the status banners: the library module mounts after this one and hands them over.
   private airings?: () => Record<string, ShowAirings>;
   useAirings(read: () => Record<string, ShowAirings>) { this.airings = read; }
+  // The library's cams' home release days, for their status banner; handed over the same way.
+  private homeReleases?: () => Record<string, string>;
+  useHomeReleases(read: () => Record<string, string>) { this.homeReleases = read; }
   secrets(): EngineSecrets { return this.keys(); }
   // Cache the dependency check for a minute. An interrupted check can be tried again on the next request.
   status(force = false) {
@@ -265,7 +270,9 @@ export class ArtworkEngine {
     const file = join(this.workDir, name), temporary = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     let airings: Record<string, ShowAirings> | undefined;
     try { airings = this.airings?.(); } catch (e) { this.log('artwork: the library’s air days could not be read', { error: (e as Error).message }); }
-    writeFileSync(temporary, JSON.stringify(artworkConfig(inputs.settings, inputs.layouts, libraries, { plexUrl: this.paths.plexUrl, cacheDir: join(this.paths.cacheDir, 'artwork') }, inputs.collections, airings), null, 2), { mode: 0o600 });
+    let homeReleases: Record<string, string> | undefined;
+    try { homeReleases = this.homeReleases?.(); } catch (e) { this.log('artwork: the library’s home release days could not be read', { error: (e as Error).message }); }
+    writeFileSync(temporary, JSON.stringify(artworkConfig(inputs.settings, inputs.layouts, libraries, { plexUrl: this.paths.plexUrl, cacheDir: join(this.paths.cacheDir, 'artwork') }, inputs.collections, airings, homeReleases), null, 2), { mode: 0o600 });
     renameSync(temporary, file);
     return file;
   }

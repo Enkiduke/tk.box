@@ -15,8 +15,11 @@
         "resolution",
         "edition",
         "codec",
-        "audience_score"
+        "audience_score",
+        "status_banner"
       ],
+      "status_banner_date_format": "dd/mmm",
+      "status_banner_font_file": "resources/fonts/Poppins/Poppins-Medium.ttf",
       "resolution_font_file": "resources/fonts/Poppins/Poppins-ExtraBold.ttf",
       "resolution_font_size": 60,
       "edition_font_file": "resources/fonts/Poppins/Poppins-Regular.ttf",
