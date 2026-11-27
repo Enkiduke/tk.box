@@ -23,8 +23,9 @@ export type MovieState = {
   monitor: Monitor; paused: boolean;
   // Plex holds the movie (by TMDB id).
   inPlex: boolean;
-  // tk.box's file for it (library_files), when it has one.
-  file?: { quality: Quality };
+  // tk.box's file for it (library_files), when it has one. `preHome`: grabbed before the home release, which has now
+  // come (grabbedBeforeHome): wanted again, whatever its quality says.
+  file?: { quality: Quality; preHome?: boolean };
 };
 export type Wanted = { wanted: true; why: 'missing' | 'cutoff' } | { wanted: false; why: 'unmonitored' | 'paused' | 'have' };
 
@@ -42,9 +43,9 @@ export function movieWanted(state: MovieState, profile: QualityProfile): Wanted 
   return fileOrPlex(state, profile);
 }
 // A file below the cutoff is wanted for an upgrade; one Plex holds that tk.box has no file for is had.
-function fileOrPlex(item: { file?: { quality: Quality }; inPlex?: boolean }, profile: QualityProfile): Wanted {
+function fileOrPlex(item: { file?: { quality: Quality; preHome?: boolean }; inPlex?: boolean }, profile: QualityProfile): Wanted {
   switch (have(item)) {
-    case 'file': return meetsCutoff(profile, item.file!.quality) ? { wanted: false, why: 'have' } : { wanted: true, why: 'cutoff' };
+    case 'file': return meetsCutoff(profile, item.file!.quality) && !item.file!.preHome ? { wanted: false, why: 'have' } : { wanted: true, why: 'cutoff' };
     case 'plex': return { wanted: false, why: 'have' };
     case 'none': return { wanted: true, why: 'missing' };
   }
@@ -77,6 +78,21 @@ export function isOut(released: Released, now: number) {
   const theatrical = dayStart(released.theatrical);
   if (theatrical === undefined) return !unreleasedUndated(released);
   return theatrical + THEATRICAL_GRACE <= now;
+}
+
+// When the movie is out at home, as isOut counts it: the home release, else the cinema release plus the grace.
+// Undefined with neither date.
+export function outAt(released: Released) {
+  const home = homeRelease(released);
+  if (home !== undefined) return home;
+  const theatrical = dayStart(released.theatrical);
+  return theatrical === undefined ? undefined : theatrical + THEATRICAL_GRACE;
+}
+// A file grabbed before the movie was out at home that its name doesn't call an early copy: a WEB or Blu-ray then is a
+// relabelled cam. Once the movie is out it's replaced by any copy the profile takes (pick-rules, `preHome`).
+export function grabbedBeforeHome(released: Released, file: { quality: Quality; grabbedAt?: number }) {
+  const at = outAt(released);
+  return file.grabbedAt !== undefined && at !== undefined && file.grabbedAt < at && !EARLY_COPIES.has(file.quality);
 }
 
 // `earlyCopies`: the movie's own switch.

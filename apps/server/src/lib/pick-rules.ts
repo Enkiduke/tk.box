@@ -15,8 +15,10 @@ export type Candidate = {
   ids?: ReleaseIds; infoHash?: string;
 };
 // The file tk.box has for the title (library_files): its quality, whether it is a PROPER/REPACK, its group, and when
-// its grab was sent; its score under the title's profile, when known (score upgrades need it).
-export type LibraryFile = { quality: Quality; proper: boolean; group?: string; grabbedAt?: number; score?: number };
+// its grab was sent; its score under the title's profile, when known (score upgrades need it). `preHome`: a movie's
+// file grabbed before its home release, which has now come (services/wanted.ts grabbedBeforeHome), with `name`, the
+// release it was grabbed as.
+export type LibraryFile = { quality: Quality; proper: boolean; group?: string; grabbedAt?: number; score?: number; preHome?: boolean; name?: string };
 export type BlockedRelease = { name?: string; indexer?: string; guid?: string; infoHash?: string };
 export type PickSettings = { earlyCopies: boolean; protocol: 'usenet-first' | 'torrent-first'; properDays: number };
 export const defaultPickSettings = (): PickSettings => ({ earlyCopies: false, protocol: 'usenet-first', properDays: 7 });
@@ -46,7 +48,9 @@ function episodeFit(parsed: ParsedRelease, want: EpisodeWant): { covers: number[
   if (!parsed.episodes.some(e => want.episodes.includes(e))) return { reject: `${code(parsed.season, parsed.episodes[0])} isn't wanted` };
   return { covers: [...parsed.episodes], count: parsed.episodes.length };
 }
-export type PickContext = { profile: QualityProfile; formats: readonly Format[]; settings: PickSettings; blocklist?: readonly BlockedRelease[]; now: number };
+// `notOut`: a movie with Early copies off that isn't out at home yet, as the reason every release is rejected with. A
+// WEB or Blu-ray before the home release is a relabelled cam, so nothing is taken until then (a grab by hand still is).
+export type PickContext = { profile: QualityProfile; formats: readonly Format[]; settings: PickSettings; blocklist?: readonly BlockedRelease[]; now: number; notOut?: string };
 
 export type Decision = {
   // `tier`: the profile's tier the quality is in (0 is best); `sizeTarget`: the middle of its size range, in bytes.
@@ -77,6 +81,13 @@ const sameGroup = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === 
 type Against = { quality: Quality; tier: number; score: number; parsed: ParsedRelease };
 function againstLibrary({ quality, tier, score, parsed }: Against, have: LibraryFile | undefined, ctx: PickContext): { ok: boolean; reason?: string; upgrade: boolean } {
   if (!have) return { ok: true, upgrade: false };
+  // A copy grabbed before the home release: any other copy the profile takes replaces it, but not the same release
+  // again or another from its group.
+  if (have.preHome) {
+    if (have.name !== undefined && have.name.toLowerCase() === parsed.name.toLowerCase()) return { ok: false, upgrade: false, reason: `the library's copy, grabbed before the home release` };
+    if (sameGroup(parsed.group, have.group)) return { ok: false, upgrade: false, reason: `from ${parsed.group}, whose copy was grabbed before the home release` };
+    return { ok: true, upgrade: true, reason: `replaces the ${have.quality} grabbed before the home release` };
+  }
   const { profile } = ctx, haveTier = tierOf(profile, have.quality);
   const better = haveTier >= 0 ? tier < haveTier : rank(quality) > rank(have.quality);
   const notWorse = haveTier >= 0 ? tier <= haveTier : rank(quality) >= rank(have.quality);
@@ -127,6 +138,7 @@ export function decide(release: Candidate, want: Want, ctx: PickContext): Decisi
   // What it is: a movie, or episodes of the wanted season (and how many, for the size limits).
   let fit: { covers: number[]; count: number } | undefined;
   if (want.kind === 'movie') {
+    if (ctx.notOut) rejects.push(ctx.notOut);
     if (parsed.multiSeason) rejects.push('a multi-season pack');
     else if (parsed.season !== undefined) rejects.push(`an episode or season, not a movie`);
   } else {

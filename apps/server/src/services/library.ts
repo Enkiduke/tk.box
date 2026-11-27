@@ -11,7 +11,7 @@ import { EARLY_COPIES, rank } from '../lib/quality.js';
 import { imdbNumber, inShowNumbering, normaliseTitle, parseRelease, type ParsedRelease, type ShowSeries, type ShowTitle } from '../lib/release-name.js';
 import { cleanSeasonMap, seasonClash, tmdbSeasonOf, tvdbSeasonOf, type ShowMatch } from '../lib/season-map.js';
 import { done, fail, retry, type Outcome, type QueueApi, type QueueItem, type HandlerContext } from './queue.js';
-import { beforeCinemas, episodeAiredAt, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
+import { beforeCinemas, episodeAiredAt, grabbedBeforeHome, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
   showScopes, type EpisodeFact, type ShowScope, type Wanted } from './wanted.js';
 import { findVideos, type LibraryImporter, type ShowImport } from './library-import.js';
 import { rarSets, unpack, unpackFolder } from './unpack.js';
@@ -545,22 +545,31 @@ export class Library {
 
   private have(title: LibraryTitle, file: LibraryFileRow | undefined) {
     if (!file) return undefined;
-    const grabbedAt = this.store.grabbedAt(file.grabId);
+    const grabbedAt = this.store.grabbedAt(file.grabId), preHome = this.preHome(title, file, grabbedAt);
     // Its score under the title's profile as it is now, from the name it was grabbed by. With no release name it has no
     // score, and upgrades by tier only.
     const scored = file.releaseName ? scoreFormats({ parsed: parseRelease(file.releaseName), quality: file.quality }, this.store.formats(), this.profile(title).scores) : undefined;
     return { quality: file.quality, proper: file.proper, ...(file.releaseGroup ? { group: file.releaseGroup } : {}), ...(grabbedAt ? { grabbedAt } : {}),
+      ...(preHome ? { preHome, ...(file.releaseName ? { name: file.releaseName } : {}) } : {}),
       ...(scored ? { score: scored.score, scoreParts: scored.parts } : {}) } satisfies LibraryFile & { scoreParts?: InteractiveCurrentRelease['scoreParts'] };
+  }
+  // A movie's file grabbed before its home release (a WEB then is a relabelled cam), once the movie is out at home: it's
+  // searched for again and replaced (wanted.ts grabbedBeforeHome, pick-rules `preHome`).
+  private preHome(title: LibraryTitle, file: LibraryFileRow, grabbedAt = this.store.grabbedAt(file.grabId)) {
+    return title.kind === 'movie' && isOut(title.released, this.now()) && grabbedBeforeHome(title.released, { quality: file.quality, ...(grabbedAt ? { grabbedAt } : {}) });
   }
   wanted(title: LibraryTitle): Wanted {
     const profile = this.profile(title), file = this.store.files(title.id)[0];
-    return movieWanted({ monitor: title.monitor, paused: title.paused, inPlex: this.deps.plex.has(title.tmdbId), ...(file ? { file } : {}) }, profile);
+    return movieWanted({ monitor: title.monitor, paused: title.paused, inPlex: this.deps.plex.has(title.tmdbId),
+      ...(file ? { file: { quality: file.quality, preHome: this.preHome(title, file) } } : {}) }, profile);
   }
   private profile(title: LibraryTitle): QualityProfile { return this.store.profile(title.profileId) ?? builtInProfile('standard')!.profile; }
   private context(title: LibraryTitle): PickContext {
     const s = this.store.settings();
+    const now = this.now(), notOut = title.kind === 'movie' && !title.earlyCopies && !isOut(title.released, now);
+    const home = [title.released.digital, title.released.physical].filter((d): d is string => !!d).sort()[0];
     return { profile: this.profile(title), formats: this.store.formats(), settings: { earlyCopies: title.kind === 'movie' && title.earlyCopies, protocol: s.protocol, properDays: s.properDays },
-      blocklist: this.store.blocklist(title.id), now: this.now() };
+      blocklist: this.store.blocklist(title.id), now, ...(notOut ? { notOut: home ? `not out at home until ${home}` : 'not out at home yet' } : {}) };
   }
   private want(title: LibraryTitle, file = this.store.files(title.id)[0]) {
     const have = this.have(title, file);
@@ -1157,7 +1166,7 @@ export class Library {
     const how = torrent ? (from ? { from, state: 'seeding' as const } : { link: true, state: 'seeding' as const }) : {};
     // A movie whose file is an early copy (a cam and the like): upgraded to a real one, Plex shows it as newly added.
     const before = title.kind === 'movie' ? this.store.files(title.id) : [];
-    const wasEarly = before.length > 0 && before.every(f => EARLY_COPIES.has(f.quality));
+    const wasEarly = before.length > 0 && before.every(f => EARLY_COPIES.has(f.quality) || this.preHome(title, f));
     try {
       // A movie: its one file, against TMDB's runtime. A show: its files mapped to episodes, each against its episodes'.
       const result = title.kind === 'show'
@@ -1354,7 +1363,8 @@ export class Library {
   private wantedMovies(): WantedItem[] {
     return this.store.monitoredMovies().flatMap(title => {
       const file = this.store.files(title.id)[0], search = this.store.search(title.id, 'movie'), grab = this.store.openGrabFor(title.id);
-      const wanted = movieWanted({ monitor: title.monitor, paused: false, inPlex: this.deps.plex.has(title.tmdbId), ...(file ? { file } : {}) }, this.profile(title));
+      const wanted = movieWanted({ monitor: title.monitor, paused: false, inPlex: this.deps.plex.has(title.tmdbId),
+        ...(file ? { file: { quality: file.quality, preHome: this.preHome(title, file) } } : {}) }, this.profile(title));
       if (!wanted.wanted) return [];
       return [{ kind: 'movie' as const, id: title.id, tmdbId: title.tmdbId, title: title.title, ...(title.year ? { year: title.year } : {}), addedAt: title.addedAt, why: wanted.why, ...(file ? { quality: file.quality } : {}),
         paused: title.paused, ...(title.pausedReason ? { pausedReason: title.pausedReason } : {}),
