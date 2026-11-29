@@ -10,6 +10,19 @@ import { LocalMedia, type LocalPart } from '../providers/local-media.js';
 
 type Stream = NonNullable<PlexMetadata['Media'][number]['Part'][number]['Stream']>[number];
 const MAX_VTT_BYTES = 16 * 1024 * 1024;
+const SRT_TIMING = /^(\d{2}:\d{2}:\d{2}),(\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2}),(\d{3})(.*)$/;
+
+// Direct SRT -> WebVTT conversion in JS (avoids spawning FFmpeg for Matroska SRT tracks).
+function srtToWebvtt(srt: string) {
+  const lines = srt.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  const out = ['WEBVTT', ''];
+  for (const line of lines) {
+    const m = SRT_TIMING.exec(line);
+    if (m) out.push(`${m[1]}.${m[2]} --> ${m[3]}.${m[4]}${m[5]}`);
+    else out.push(line.replace(/\{\\[^}]*\}/g, ''));
+  }
+  return out.join('\n');
+}
 
 // Browser subtitles (PLAY-SUB): Plex text subtitles are converted to WebVTT by the
 // local FFmpeg. Node fetches the source with the server token in a header and pipes
@@ -60,7 +73,7 @@ export class SubtitleService {
           if (error instanceof AppError && error.code === 'SOURCE_INCOMPATIBLE') throw error;
           return undefined;
         });
-        if (track) return await this.convert(Readable.from([Buffer.from(track.text)]), track.format, '0:s:0', abort.signal, timeout);
+        if (track) return track.format === 'srt' ? srtToWebvtt(track.text) : await this.convert(Readable.from([Buffer.from(track.text)]), track.format, '0:s:0', abort.signal, timeout);
       }
       const source = await this.plex.subtitleSource(grant, item, stream.key, abort.signal);
       requireThat(source.body, 'PLEX_STREAM_FAILED', 'Plex subtitle delivery failed.', 502);

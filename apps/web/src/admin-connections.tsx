@@ -7,6 +7,7 @@ import {invalidate,link,useApi} from './hooks.js';
 import {ErrorNotice,Icon,Loading,Modal} from './components.js';
 import {date,SectionHead,useMutation} from './settings-ui.js';
 import {toast} from './toasts.js';
+import './admin.css';
 
 type KeysView={plex:boolean;thesportsdb:boolean;tmdb:boolean;tvdb:boolean;fanart:boolean;mdblist:boolean};
 type PlexHealth={account:boolean;server:boolean;admin:'working'|'missing'|'failed'|'unverified';checkedAt:number};

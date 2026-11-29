@@ -88,11 +88,15 @@ func (cl *Client) do(ctx context.Context, method, path string, body any) (*http.
 		return nil, err
 	}
 	if res.StatusCode == http.StatusConflict {
+		_, _ = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 		return nil, errNotHeld
 	}
 	if res.StatusCode >= 400 {
-		defer res.Body.Close()
+		defer func() {
+			_, _ = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+		}()
 		var e struct{ Message string }
 		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&e)
 		return nil, fmt.Errorf("tk.box %s %s: %d %s", method, path, res.StatusCode, e.Message)
@@ -105,7 +109,10 @@ func (cl *Client) claim(ctx context.Context) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}()
 	if res.StatusCode == http.StatusNoContent {
 		return nil, nil
 	}
@@ -119,6 +126,7 @@ func (cl *Client) claim(ctx context.Context) (*Job, error) {
 func (cl *Client) post(ctx context.Context, path string, body any) error {
 	res, err := cl.do(ctx, "POST", path, body)
 	if err == nil {
+		_, _ = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 	}
 	return err

@@ -93,24 +93,25 @@ export class CustomChannelStore {
     const tail = existing ? existing.position : ((prepared(this.db, 'SELECT MAX(position) AS tail FROM lineup_numbers').get() as { tail: number | null }).tail ?? -1) + 1;
     prepared(this.db, 'INSERT INTO lineup_numbers VALUES(?,?,?) ON CONFLICT(channel_id) DO UPDATE SET number=excluded.number').run(id, number ?? existing!.number, tail);
   }
-  private status(row: Row, now: number) {
+  private status(row: Row, now: number, draft = this.draft(row)) {
     const started = this.scheduler.startedAt(row.id), pending = this.scheduler.pending(row.id, now);
-    const published = row.published ? JSON.parse(row.published) as DraftEntry[] : undefined, draft = this.draft(row);
+    const published = row.published ? JSON.parse(row.published) as DraftEntry[] : undefined;
     let current: ReturnType<typeof slotView> | undefined;
     if (started !== undefined && started <= now) current = slotView(this.scheduler.current(row.id, now));
     return { live: started !== undefined, startedAt: started, current, pending: pending && { effectiveAt: pending.effectiveAt, next: pending.entries[0]!.title, nextSubtitle: pending.entries[0]!.subtitle },
       changed: !published ? draft.length > 0 : !sameList(draft, published), publicationRevision: this.scheduler.revision(row.id) };
   }
-  private summary(row: Row, now: number) {
-    const draft = this.draft(row);
+  private summary(row: Row, now: number, draft = this.draft(row)) {
     return { id: row.id, name: row.name, summary: row.summary, logoUrl: row.logo_url, plexLogo: row.plex_logo, mainTitle: mainTitle(this.onAir(row) ?? draft) ?? null, enabled: !!row.enabled, number: row.number, position: row.position, revision: row.revision,
-      programs: draft.length, runtimeMs: draft.reduce((n, e) => n + e.durationMs, 0), issues: draft.filter(e => e.issue).length, ...this.status(row, now) };
+      programs: draft.length, runtimeMs: draft.reduce((n, e) => n + e.durationMs, 0), issues: draft.filter(e => e.issue).length, ...this.status(row, now, draft) };
   }
   list(now = Date.now()) { return this.rows().map(r => this.summary(r, now)); }
   detail(id: string, now = Date.now()) {
-    const row = this.row(id), sources = prepared(this.db, 'SELECT * FROM custom_sources WHERE channel_id=? ORDER BY title').all(id) as SourceRow[];
-    return { ...this.summary(row, now), entries: this.draft(row), sources: sources.map(s => ({ id: s.id, kind: s.kind, plexId: s.plex_id, title: s.title, specials: !!s.specials, autoAdd: !!s.auto_add, lastChecked: s.last_checked,
-      lastResult: s.last_result ? JSON.parse(s.last_result) as SyncResult : null, lastError: s.last_error, programs: this.draft(row).filter(e => e.sourceId === s.id).length })) };
+    const row = this.row(id), draft = this.draft(row), sources = prepared(this.db, 'SELECT * FROM custom_sources WHERE channel_id=? ORDER BY title').all(id) as SourceRow[];
+    const counts = new Map<string, number>();
+    for (const e of draft) if (e.sourceId) counts.set(e.sourceId, (counts.get(e.sourceId) ?? 0) + 1);
+    return { ...this.summary(row, now, draft), entries: draft, sources: sources.map(s => ({ id: s.id, kind: s.kind, plexId: s.plex_id, title: s.title, specials: !!s.specials, autoAdd: !!s.auto_add, lastChecked: s.last_checked,
+      lastResult: s.last_result ? JSON.parse(s.last_result) as SyncResult : null, lastError: s.last_error, programs: counts.get(s.id) ?? 0 })) };
   }
   create(actor: string, input: z.input<typeof customCreate>, now = Date.now()) {
     const v = customCreate.parse(input), id = randomUUID();
@@ -330,8 +331,15 @@ export class CustomChannelStore {
   }
 
   // Viewer side: enabled channels that have gone on air.
-  private viewable(now: number) { return this.rows().filter(r => r.enabled && r.number !== null && (this.scheduler.startedAt(r.id) ?? Infinity) <= now); }
-  isVisible(id: string, now = Date.now()) { return this.viewable(now).some(r => r.id === id); }
+  private viewable(now: number) {
+    return prepared(this.db, `SELECT c.*,n.number,n.position FROM custom_channels c JOIN lineup_numbers n ON n.channel_id=c.id
+      WHERE c.enabled=1 AND EXISTS(SELECT 1 FROM publications p WHERE p.channel_id=c.id AND p.superseded=0 AND p.effective_at<=?)
+      ORDER BY n.position,n.number,c.created_at`).all(now) as Row[];
+  }
+  isVisible(id: string, now = Date.now()) {
+    return !!prepared(this.db, `SELECT 1 FROM custom_channels c JOIN lineup_numbers n ON n.channel_id=c.id
+      WHERE c.id=? AND c.enabled=1 AND EXISTS(SELECT 1 FROM publications p WHERE p.channel_id=c.id AND p.superseded=0 AND p.effective_at<=?)`).get(id, now);
+  }
   tune(id: string) { requireThat(this.isVisible(id), 'CHANNEL_NOT_FOUND', 'Channel not found.', 404); const r = this.row(id); return { id: r.id, name: r.name, number: r.number! }; }
   exists(id: string) { return !!prepared(this.db, 'SELECT 1 FROM custom_channels WHERE id=?').get(id); }
   stations(account: string, favoritesOnly: boolean, search: string, channelId?: string, now = Date.now()) {
@@ -357,7 +365,11 @@ export class CustomChannelStore {
     if (value) prepared(this.db, 'INSERT OR IGNORE INTO custom_favorites VALUES(?,?)').run(account, id);
     else prepared(this.db, 'DELETE FROM custom_favorites WHERE account_id=? AND channel_id=?').run(account, id);
   }
-  favoriteIds(account: string) { return (prepared(this.db, 'SELECT channel_id FROM custom_favorites WHERE account_id=?').all(account) as { channel_id: string }[]).map(f => f.channel_id).filter(id => this.isVisible(id)); }
+  favoriteIds(account: string, now = Date.now()) {
+    return (prepared(this.db, `SELECT f.channel_id FROM custom_favorites f
+      JOIN custom_channels c ON c.id=f.channel_id JOIN lineup_numbers n ON n.channel_id=c.id
+      WHERE f.account_id=? AND c.enabled=1 AND EXISTS(SELECT 1 FROM publications p WHERE p.channel_id=c.id AND p.superseded=0 AND p.effective_at<=?)`).all(account, now) as { channel_id: string }[]).map(f => f.channel_id);
+  }
   // Automatic Plex logo: the movie airing now, else the main title on air. A movie is known from the draft or the
   // published list, so one still airing from a list that was just replaced is recognised too.
   private facts(row: Row) {

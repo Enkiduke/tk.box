@@ -91,6 +91,8 @@ const realFiles: NonNullable<WorkerDeps['files']> = {
 export class SubtitleWorkerService {
   private files: NonNullable<WorkerDeps['files']>;
   private making = new Map<number, Promise<string>>();
+  // Cached probed duration per claimed job so result() does not run ffprobe a second time.
+  private durations = new Map<number, number>();
   constructor(private deps: WorkerDeps) { this.files = deps.files ?? realFiles; }
 
   audioPath(jobId: number) { return join(this.deps.audioDir, `${jobId}.flac`); }
@@ -106,6 +108,7 @@ export class SubtitleWorkerService {
       const file = this.deps.library.fileByPath(job.path), title = file && this.deps.library.title(file.titleId);
       const durationSec = file?.media.durationSec ?? await this.deps.probeDuration(job.path).catch(() => undefined);
       if (!file || !title || !durationSec) { this.deps.workers.fail(job.id, workerId, !file || !title ? 'The library no longer has the video.' : 'The video’s length couldn’t be read.'); continue; }
+      if (!file.media.durationSec) this.durations.set(job.id, durationSec);
       const refs = title.kind === 'show' ? this.deps.library.fileEpisodes(title.id).get(file.id) ?? [] : [];
       const name = title.kind === 'show' ? `${title.title}${refs.length ? ` ${episodesLabel(refs)}` : ''}` : `${title.title}${title.year ? ` (${title.year})` : ''}`;
       return { id: job.id, title: name, language: 'en', durationSec, leaseUntil: job.leaseUntil, audio: `/api/v1/subtitle-worker/jobs/${job.id}/audio` };
@@ -137,6 +140,7 @@ export class SubtitleWorkerService {
 
   async fail(workerId: number, jobId: number, reason: string) {
     const state = this.deps.workers.fail(jobId, workerId, reason);
+    this.durations.delete(jobId);
     if (state) await this.removeAudio(jobId);
     return state;
   }
@@ -147,7 +151,7 @@ export class SubtitleWorkerService {
     const job = this.deps.workers.held(jobId, workerId);
     if (!job) return undefined;
     const file = this.deps.library.fileByPath(job.path);
-    const durationSec = file?.media.durationSec ?? await this.deps.probeDuration(job.path).catch(() => undefined);
+    const durationSec = file?.media.durationSec ?? this.durations.get(jobId) ?? await this.deps.probeDuration(job.path).catch(() => undefined);
     if (!file || !durationSec) return { ok: false, error: 'The library no longer has the video.', ...this.stateOf(await this.fail(workerId, jobId, 'The library no longer has the video.')) };
     const check = checkSrt(srt, durationSec);
     if (!check.ok) {
@@ -165,6 +169,7 @@ export class SubtitleWorkerService {
       this.deps.store.recordFile({ path: job.path, language: 'en', source: 'whisper', subtitlePath: dest });
       this.deps.log('subtitles: made by the PC worker', { path: job.path, model, cues: check.cues });
     }
+    this.durations.delete(jobId);
     await this.removeAudio(jobId);
     await this.deps.scan(dirname(job.path)).catch(e => this.deps.log('subtitles: Plex wasn’t told about the new subtitle', { path: job.path, ...errorDetail(e) }));
     return { ok: true, subtitlePath: dest };
@@ -173,6 +178,8 @@ export class SubtitleWorkerService {
   // Leases that ran out are taken back, and audio for jobs no longer claimed is removed. Hourly, with the tidy.
   async sweep() {
     const expired = this.deps.workers.expire(), claimed = this.deps.workers.claimedIds();
+    for (const id of expired) this.durations.delete(id);
+    for (const id of [...this.durations.keys()]) if (!claimed.has(id)) this.durations.delete(id);
     for (const name of await this.files.readdir(this.deps.audioDir)) {
       const id = Number(/^(\d+)\.flac(\.part)?$/.exec(name)?.[1]);
       if (Number.isInteger(id) && !claimed.has(id) && !this.making.has(id)) await this.files.unlink(join(this.deps.audioDir, name)).catch(() => undefined);

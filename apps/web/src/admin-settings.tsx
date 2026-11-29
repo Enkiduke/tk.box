@@ -1,5 +1,5 @@
 // The IPTV, Live Events and server playback sections of the Admin console.
-import {useEffect,useState,type ReactNode} from 'react';
+import {useEffect,useMemo,useState,type ReactNode} from 'react';
 import type {PlaybackSettings} from '../../../packages/contracts/src/index.js';
 import {api} from './api.js';
 import {useApi} from './hooks.js';
@@ -37,6 +37,8 @@ const states:Record<ListingState,{label:string;tone:''|'ok'|'warning'|'danger';d
   conflict:{label:'Identity conflict',tone:'warning',detail:'The playlist changed and its saved feed cannot be matched confidently. Review the entries to resolve it.'},
   missing:{label:'Missing',tone:'',detail:'No longer in the playlist. Its number and favorites are kept.'}};
 const unlisted:ListingState[]=['unverified','failing','no_guide','no_event','conflict'];
+const unlistedSet=new Set<ListingState>(unlisted);
+const EMPTY_CHANNELS:Channel[]=[];
 const listedCount=(s:Summary)=>(s.listed??0)+(s.always??0);
 function StateBadge({channel}:{channel:Channel}) {
   const s=states[channel.state];return <span className={`badge ${s.tone}`} title={s.detail}>{s.label}</span>;
@@ -161,7 +163,7 @@ function SportsPanel({source,changed}:{source:Source;changed:()=>void}) {
   const sports=useApi<SportsView>(`/admin/iptv/sources/${source.id}/sports`),data=sports.data,[enabled,setEnabled]=useState(false),[lead,setLead]=useState(30),mutation=useMutation(()=>{sports.reload();changed();});
   useEffect(()=>{if(data){setEnabled(data.policy.enabled);setLead(data.policy.leadMinutes);}},[data?.policy.enabled,data?.policy.leadMinutes]);
   // Windows open and close with the clock, so keep the list current while the panel is open.
-  useEffect(()=>{if(!data?.policy.enabled)return;const timer=window.setInterval(sports.reload,60000);return()=>window.clearInterval(timer);},[data?.policy.enabled]);
+  useEffect(()=>{if(!data?.policy.enabled)return;const timer=window.setInterval(()=>{if(!document.hidden)sports.reload();},60000);return()=>window.clearInterval(timer);},[data?.policy.enabled]);
   if(sports.loading&&!data)return <Loading/>;
   if(sports.error)return <ErrorNotice message={sports.error.message} retry={sports.reload}/>;
   if(!data)return null;
@@ -210,7 +212,7 @@ function RemoveSource({source,sources,changed,removed,onClose}:{source:Source;so
 function GuidePanel({source,guide,changed}:{source:Source;guide?:Source;changed:()=>void}) {
   const [url,setUrl]=useState(''),[headers,setHeaders]=useState(''),[insecure,setInsecure]=useState(false),[remove,setRemove]=useState(false);
   const mutation=useMutation(changed),busy=mutation.busy||!!guide?.running;
-  useEffect(()=>{if(!guide?.running)return;const timer=window.setInterval(changed,3000);return()=>window.clearInterval(timer);},[guide?.running]);
+  useEffect(()=>{if(!guide?.running)return;const timer=window.setInterval(()=>{if(!document.hidden)changed();},3000);return()=>window.clearInterval(timer);},[guide?.running]);
   return <>
     {mutation.error&&<ErrorNotice message={mutation.error}/>}
     {guide?<Card title="Program guide (EPG)" description="Channels with matching XMLTV IDs get listings automatically." actions={<><button disabled={busy||!guide.remote} onClick={()=>void mutation.run(async()=>{await api(`/admin/iptv/sources/${guide.id}/refresh`,'POST',{});toast.info('EPG refresh started');})}>{guide.running?'Refreshing…':'Refresh EPG'}</button><button className="danger" disabled={busy} onClick={()=>setRemove(true)}>Remove EPG</button></>}>
@@ -287,23 +289,36 @@ function ChannelsPanel({source,channels,health,filter,setFilter,changed}:{source
   const mutation=useMutation(changed);
   useEffect(()=>{setSelected([]);},[source.revision]);
   useEffect(()=>{setShown(PAGE);},[filter,search]);
-  const entries=channels.data?.channels??[],match=filters.find(f=>f[0]===filter)?.[2]??(()=>true),q=search.toLocaleLowerCase();
-  const filtered=entries.filter(c=>match(c)&&(!q||[c.name,c.tvgId,c.group,String(c.number??'')].some(v=>v.toLocaleLowerCase().includes(q))));
-  const visible=filtered.slice(0,shown),selectable=filtered.slice(0,500).map(c=>c.id),stackSize=new Map<string,number>();
-  for(const c of entries)stackSize.set(c.stackKey,(stackSize.get(c.stackKey)??0)+1);
+  const entries=channels.data?.channels??EMPTY_CHANNELS;
+  const {filterCounts,stackSize}=useMemo(()=>{
+    const counts:Record<string,number>={all:entries.length,listed:0,unlisted:0},stacks=new Map<string,number>();
+    for(const c of entries){
+      counts[c.state]=(counts[c.state]??0)+1;
+      if(c.state==='listed'||c.state==='always')counts.listed!++;
+      if(unlistedSet.has(c.state))counts.unlisted!++;
+      stacks.set(c.stackKey,(stacks.get(c.stackKey)??0)+1);
+    }
+    return {filterCounts:counts,stackSize:stacks};
+  },[entries]);
+  const filtered=useMemo(()=>{
+    const match=filters.find(f=>f[0]===filter)?.[2]??(()=>true),q=search.toLocaleLowerCase();
+    return entries.filter(c=>match(c)&&(!q||[c.name,c.tvgId,c.group,String(c.number??'')].some(v=>v.toLocaleLowerCase().includes(q))));
+  },[entries,filter,search]);
+  const selectedSet=useMemo(()=>new Set(selected),[selected]);
+  const visible=filtered.slice(0,shown),selectable=filtered.slice(0,500).map(c=>c.id);
   // Hidden channels are never checked, so the count can be lower than the selection.
   const check=()=>void mutation.run(async()=>{const r=await api<{queued:number}>(`/admin/iptv/sources/${source.id}/health/check-channels`,'POST',{ids:selected});if(r.queued)toast.info(`${r.queued} check${r.queued===1?'':'s'} queued`,{detail:`This list updates as they finish.${r.queued<selected.length?' Hidden channels are not checked.':''}`});else toast.warning('Hidden channels are not checked');});
   const bulk=(listing:Listing)=>void mutation.run(()=>api(`/admin/iptv/sources/${source.id}/channels/listing`,'POST',{expectedRevision:source.revision,ids:selected,listing}));
   return <>
     <div className="channel-toolbar">
       <label className="search-field"><Icon name="search" size={16}/><input aria-label="Find a channel" placeholder="Find by name, provider ID or category" value={search} maxLength={120} onChange={e=>{setSearch(e.target.value);setSelected([]);}}/></label>
-      <select aria-label="Show channels" value={filter} onChange={e=>{setFilter(e.target.value);setSelected([]);}}>{filters.map(([f,label,test])=>{const n=entries.filter(test).length;return (f==='all'||n>0||f===filter)&&<option key={f} value={f}>{label} · {n}</option>;})}</select>
+      <select aria-label="Show channels" value={filter} onChange={e=>{setFilter(e.target.value);setSelected([]);}}>{filters.map(([f,label])=>{const n=filterCounts[f]??0;return (f==='all'||n>0||f===filter)&&<option key={f} value={f}>{label} · {n}</option>;})}</select>
     </div>
     {selected.length>0&&<div className="bulk-bar" role="region" aria-label="Selected channels"><strong>{selected.length} selected</strong><div className="button-row"><button disabled={mutation.busy} onClick={check}>Check now</button><button disabled={mutation.busy} onClick={()=>bulk('auto')}>List automatically</button><button disabled={mutation.busy} onClick={()=>bulk('always')}>Always list</button><button disabled={mutation.busy} onClick={()=>bulk('hidden')}>Hide</button><button className="text-button" onClick={()=>setSelected([])}>Clear</button></div></div>}
     {mutation.error&&<ErrorNotice message={mutation.error}/>}
     {channels.loading&&!channels.data?<Loading/>:channels.error?<ErrorNotice message={channels.error.message} retry={channels.reload}/>:!filtered.length?<Empty title="No channels in this view">{entries.length?'Try another filter or search.':'Import a playlist to see its channels.'}</Empty>:<>
-      <div className="table-scroll"><table className="channel-table"><thead><tr><th className="selection-cell"><input type="checkbox" aria-label={`Select ${selectable.length===filtered.length?'all':'the first 500'} channels in this view`} disabled={mutation.busy} checked={selectable.length>0&&selectable.every(id=>selected.includes(id))} onChange={e=>setSelected(e.target.checked?selectable:[])}/></th><th>Channel</th><th>Listing</th><th>Check</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{visible.map(c=><tr key={c.id} className={selected.includes(c.id)?'selected':''}>
-        <td className="selection-cell"><input type="checkbox" aria-label={`Select ${c.name}`} disabled={mutation.busy||selected.length>=500&&!selected.includes(c.id)} checked={selected.includes(c.id)} onChange={e=>{const checked=e.target.checked;setSelected(ids=>checked?[...ids,c.id]:ids.filter(id=>id!==c.id));}}/></td>
+      <div className="table-scroll"><table className="channel-table"><thead><tr><th className="selection-cell"><input type="checkbox" aria-label={`Select ${selectable.length===filtered.length?'all':'the first 500'} channels in this view`} disabled={mutation.busy} checked={selectable.length>0&&selectable.every(id=>selectedSet.has(id))} onChange={e=>setSelected(e.target.checked?selectable:[])}/></th><th>Channel</th><th>Listing</th><th>Check</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{visible.map(c=><tr key={c.id} className={selectedSet.has(c.id)?'selected':''}>
+        <td className="selection-cell"><input type="checkbox" aria-label={`Select ${c.name}`} disabled={mutation.busy||selected.length>=500&&!selectedSet.has(c.id)} checked={selectedSet.has(c.id)} onChange={e=>{const checked=e.target.checked;setSelected(ids=>checked?[...ids,c.id]:ids.filter(id=>id!==c.id));}}/></td>
         <td><strong>{c.name}</strong><small>{[c.group||'Uncategorized',c.tvgId||'No provider ID',c.quality,c.event?'Event channel':undefined,(stackSize.get(c.stackKey)??0)>1&&!c.stackKey.startsWith('solo:')?`Stack · ${stackSize.get(c.stackKey)} feeds`:undefined].filter(Boolean).join(' · ')}</small>{c.missingSince&&<small>Missing since {date(c.missingSince)}</small>}</td>
         <td><StateBadge channel={c}/>{c.listing!=='auto'&&c.state!=='hidden'&&c.state!=='always'&&<small>Set to {c.listing==='always'?'always list':'hidden'}</small>}</td>
         <td className="health-cell">{c.present&&!c.conflict&&c.listing!=='hidden'?<HealthBadge health={health[c.id]}/>:<span className="muted small">—</span>}</td>
@@ -402,8 +417,8 @@ function SourceDetail({source,sources,changed,removed,back}:{source:Source;sourc
   const channels=useApi<ChannelsView>(`/admin/iptv/sources/${source.id}/channels`),health=useApi<HealthView>(`/admin/iptv/sources/${source.id}/health`);
   // Follow running checks without hammering the server.
   const checking=!!health.data&&(health.data.checking>0||health.data.summary.due>0),confirming=!!health.data?.summary.confirming;
-  useEffect(()=>{if(!checking&&!confirming)return;const timer=window.setInterval(()=>{health.reload();channels.reload();},checking?3000:10000);return()=>window.clearInterval(timer);},[checking,confirming]);
-  useEffect(()=>{if(!source.running)return;const timer=window.setInterval(changed,3000);return()=>window.clearInterval(timer);},[source.running]);
+  useEffect(()=>{if(!checking&&!confirming)return;const timer=window.setInterval(()=>{if(!document.hidden){health.reload();channels.reload();}},checking?3000:10000);return()=>window.clearInterval(timer);},[checking,confirming]);
+  useEffect(()=>{if(!source.running)return;const timer=window.setInterval(()=>{if(!document.hidden)changed();},3000);return()=>window.clearInterval(timer);},[source.running]);
   const refreshAll=()=>{changed();channels.reload();health.reload();};
   const mutation=useMutation(refreshAll),guide=sources.find(s=>s.id===source.feedId),summary=channels.data?.summary??{},total=(channels.data?.channels??[]).filter(c=>c.present).length;
   const openChannels=(f:string)=>{setFilter(f);setTab('channels');};
@@ -434,7 +449,7 @@ function IptvAppSettings() {
   const view=useApi<IptvSettingsView>('/admin/iptv/settings'),[max,setMax]=useState(1),mutation=useMutation(view.reload),data=view.data;
   useEffect(()=>{if(data)setMax(data.maxConnections);},[data?.revision]);
   // Usage changes as people tune in; keep it current while the page is open.
-  useEffect(()=>{const timer=window.setInterval(view.reload,10000);return()=>window.clearInterval(timer);},[]);
+  useEffect(()=>{const timer=window.setInterval(()=>{if(!document.hidden)view.reload();},10000);return()=>window.clearInterval(timer);},[]);
   if(view.loading&&!data)return <Loading/>;
   if(view.error&&!data)return <ErrorNotice message={view.error.message} retry={view.reload}/>;
   if(!data)return null;

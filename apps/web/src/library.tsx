@@ -49,10 +49,11 @@ function Hero({libraries,onOpen,onPlay,busy}:BrowseProps&PlayProps) {
     return()=>clearInterval(timer);
   },[paused,index,featured.length]);
   if(!item)return data.loading?<div className="hero hero-loading" aria-busy="true"/>:<div className="hero-spacer"/>;
+  const nextIndex=(index+1)%count;
   // Pause while interacting with title links or buttons, or while keyboard focus is inside.
   return <section className="hero" aria-label="Featured" onFocus={e=>setPaused(e.target.matches(':focus-visible'))} onBlur={()=>setPaused(false)}>
     {featured.map((media,i)=><div key={media.id} className={`hero-slide${i===index?' is-active':i===prev?' is-prev':''}`}>
-      <FadeImage className="hero-art" src={media.backdropUrl} alt="" fetchPriority={i===index?'high':'low'} decoding="async"/>
+      {(i===index||i===prev||(featured.length>1&&i===nextIndex))&&<FadeImage className="hero-art" src={media.backdropUrl} alt="" fetchPriority={i===index?'high':'low'} decoding="async"/>}
     </div>)}
     <div className="hero-shade"/>
     <div className="hero-content" key={`content-${item.id}`}>

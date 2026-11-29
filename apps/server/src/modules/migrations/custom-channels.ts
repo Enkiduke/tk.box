@@ -36,5 +36,6 @@ export const customChannelsMigrations: Migration[] = [
         INSERT INTO custom_source_episodes SELECT * FROM seen_backup;
         DROP TABLE seen_backup;` },
   // Which Plex title's logo a custom channel uses when it has no logo address: NULL picks its main show, 'none' turns it off.
-  { name: 'plex-logo', legacy: 15, up: 'ALTER TABLE custom_channels ADD COLUMN plex_logo TEXT' }
+  { name: 'plex-logo', legacy: 15, up: 'ALTER TABLE custom_channels ADD COLUMN plex_logo TEXT' },
+  { name: 'publications-active-index', up: 'CREATE INDEX IF NOT EXISTS publications_active ON publications(channel_id, effective_at DESC, revision DESC) WHERE superseded = 0' }
 ];

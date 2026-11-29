@@ -24,7 +24,7 @@ import {DialogNavContext,useDialogHistory} from './dialog-history.js';
 // Settings and the Admin console are rarely visited, so they load on demand; the Admin console is its own bundle.
 const Settings=lazy(()=>import('./settings.js').then(m=>({default:m.Settings})));
 const Admin=lazy(()=>import('./admin.js').then(m=>({default:m.Admin})));
-const ConnectionsRecovery=lazy(()=>import('./admin.js').then(m=>({default:m.ConnectionsRecovery})));
+const ConnectionsRecovery=lazy(()=>import('./admin-connections.js').then(m=>({default:m.ConnectionsRecovery})));
 const TitleArtwork=lazy(()=>import('./artwork-titles.js').then(m=>({default:m.TitleArtwork})));
 const Explore=lazy(()=>import('./explore.js').then(m=>({default:m.Explore})));
 const ExploreDialog=lazy(()=>import('./explore.js').then(m=>({default:m.ExploreDialog})));

@@ -20,7 +20,9 @@ export type Held = { ratingKey: string; addedAt?: number; seasons: Map<number, n
   // Shows: every season Plex lists, specials (0) included, with its rating key and added date (Clean Up's seasons).
   seasonItems?: Map<number, { ratingKey?: string; addedAt?: number }>;
   // Followed shows only: each season's newest episode's added date, specials included.
-  seasonLatest?: ReadonlyMap<number, number> };
+  seasonLatest?: ReadonlyMap<number, number>;
+  // Show/season counts and timestamps from availability(); when unchanged across rebuilds, episode reads are skipped.
+  fingerprint?: string };
 export type ShowRef = { tmdbId: number; tvdbId?: number | undefined };
 export type TitleKind = 'movie' | 'show';
 // Any key a module holds for a title.
@@ -160,12 +162,29 @@ export class PlexIndex {
     }
     const old = new Map<string, Held>();
     for (const held of this.index?.shows.values() ?? []) old.set(held.ratingKey, held);
-    const pending = shows.values();
+    for (const held of this.index?.showsByTvdb.values() ?? []) if (!old.has(held.ratingKey)) old.set(held.ratingKey, held);
+    const toRead: Held[] = [];
+    let reused = 0;
+    for (const held of shows) {
+      const previous = old.get(held.ratingKey);
+      if (previous?.episodes && held.fingerprint !== undefined && held.fingerprint === previous.fingerprint) {
+        held.episodes = previous.episodes;
+        if (previous.seasonLatest) held.seasonLatest = previous.seasonLatest;
+        if (previous.episodeKeys) {
+          held.episodeKeys = previous.episodeKeys;
+          for (const [key, [season, episode]] of previous.episodeKeys) next.keys.set(key, { kind: 'show', held, season, episode });
+        }
+        reused++;
+      } else {
+        toRead.push(held);
+      }
+    }
+    const pending = toRead.values();
     let failed = 0;
-    await Promise.all(Array.from({ length: Math.min(EPISODE_READS, shows.size) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(EPISODE_READS, toRead.length) }, async () => {
       for (const held of pending) if (!await this.readShow(next, held, old.get(held.ratingKey))) failed++;
     }));
-    this.log('plex index: episodes read', { shows: shows.size, failed, ms: Date.now() - started });
+    this.log('plex index: episodes read', { shows: toRead.length, reused, failed, ms: Date.now() - started });
   }
   // False when the read failed (the show keeps `previous`'s episodes).
   private async readShow(index: Index, held: Held, previous: Held | undefined) {
@@ -201,6 +220,7 @@ const plexKeys = (held: Held | undefined) => held ? { ratingKey: held.ratingKey,
 const addCopy = (main: Held, copy: Held) => { main.copies = [...copiesOf(main), ...copiesOf(copy)]; };
 export function build(found: PlexAvailability): Index {
   const index: Index = { movies: new Map(), shows: new Map(), showsByTvdb: new Map(), keys: new Map() }, byKey = new Map<string, Held>();
+  const showMeta = new Map<string, { leafCount?: number; updatedAt?: number; seasons: string[] }>();
   for (const t of found.titles) {
     const held: Held = { ratingKey: t.ratingKey, ...(t.addedAt ? { addedAt: ms(t.addedAt) } : {}), seasons: new Map(),
       ...(t.tmdbId ? { tmdbId: t.tmdbId } : {}), ...(t.tvdbId ? { tvdbId: t.tvdbId } : {}), ...(t.section ? { section: t.section } : {}) };
@@ -211,6 +231,7 @@ export function build(found: PlexAvailability): Index {
       continue;
     }
     byKey.set(t.ratingKey, held);
+    if (t.leafCount !== undefined || t.updatedAt !== undefined) showMeta.set(t.ratingKey, { leafCount: t.leafCount, updatedAt: t.updatedAt, seasons: [] });
     const main = (t.tmdbId ? index.shows.get(t.tmdbId) : undefined) ?? (t.tvdbId ? index.showsByTvdb.get(t.tvdbId) : undefined);
     if (main) addCopy(main, held);
     if (t.tmdbId && !index.shows.has(t.tmdbId)) index.shows.set(t.tmdbId, held);
@@ -221,6 +242,12 @@ export function build(found: PlexAvailability): Index {
     if (!show) continue;
     if (s.season > 0) show.seasons.set(s.season, ms(s.addedAt));
     (show.seasonItems ??= new Map()).set(s.season, { ...(s.ratingKey ? { ratingKey: s.ratingKey } : {}), ...(s.addedAt ? { addedAt: ms(s.addedAt) } : {}) });
+    const meta = showMeta.get(s.showKey);
+    if (meta) meta.seasons.push(`${s.season}:${s.ratingKey ?? ''}:${s.addedAt ?? ''}:${s.updatedAt ?? ''}:${s.leafCount ?? ''}`);
+  }
+  for (const [key, meta] of showMeta) {
+    const show = byKey.get(key);
+    if (show) show.fingerprint = `${meta.leafCount ?? ''}|${meta.updatedAt ?? ''}|${meta.seasons.sort().join(';')}`;
   }
   return index;
 }

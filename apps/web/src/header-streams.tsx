@@ -1,31 +1,20 @@
-import {useEffect,useRef,useState} from 'react';
-import {api,ApiClientError} from './api.js';
+import {useRef,useState} from 'react';
 import {Icon} from './components.js';
-import {ACTIVITY_REFRESH_MS,activityElapsed,activityPosition,useActivityClock,type ActivityTiming} from './activity-time.js';
-
-type Stream=ActivityTiming&{id:string;kind:'vod'|'live'|'custom'|'plex';user:string;client:string;delivery:'direct'|'remux'|'transcode';live?:boolean;
-  channelId?:string;channel?:{name:string;number:number};program?:string;
-  media?:{title:string;type:string;year?:number;show?:string;season?:number;episode?:number;posterId?:string}};
-type View={streams:Stream[];transcodes:number;bandwidthKbps:number};
+import {ACTIVITY_IDLE_MS,ACTIVITY_REFRESH_MS,activityElapsed,activityPosition,useActivityClock,useSharedActivity,type ActivityStream} from './activity-time.js';
 
 const delivery={direct:'Direct play',remux:'Direct stream',transcode:'Transcode'} as const;
 const mbps=(kbps:number)=>`${(kbps/1000).toFixed(1)} Mbps`;
-const titleOf=(s:Stream)=>{const m=s.media;return m?(m.type==='episode'?m.show??m.title:m.title):s.program??s.channel?.name??'Unknown';};
-const detailOf=(s:Stream)=>{const m=s.media;return m?(m.type==='episode'?`S${m.season??'?'} · E${m.episode??'?'} · ${m.title}`:m.year?String(m.year):undefined):s.program&&s.channel?s.channel.name:undefined;};
-const kindOf=(s:Stream)=>s.kind==='plex'?(s.live?'Plex Live TV':'Plex app'):s.kind==='live'?'Live TV':s.kind==='custom'?'Custom channel':undefined;
+const titleOf=(s:ActivityStream)=>{const m=s.media;return m?(m.type==='episode'?m.show??m.title:m.title):s.program??s.channel?.name??'Unknown';};
+const detailOf=(s:ActivityStream)=>{const m=s.media;return m?(m.type==='episode'?`S${m.season??'?'} · E${m.episode??'?'} · ${m.title}`:m.year?String(m.year):undefined):s.program&&s.channel?s.channel.name:undefined;};
+const kindOf=(s:ActivityStream)=>s.kind==='plex'?(s.live?'Plex Live TV':'Plex app'):s.kind==='live'?'Live TV':s.kind==='custom'?'Custom channel':undefined;
 
 // Admins' header count of what is playing right now, from Admin › Activity; clicking it lists who is watching what.
-// It checks every 15 seconds, and every 5 while the list is open.
+// Shares the activity poller (15s closed, 5s while the list is open).
 export function HeaderStreams() {
-  const [view,setView]=useState<View&{receivedAt:number}>(),[error,setError]=useState<string>(),[open,setOpen]=useState(false);
+  const [open,setOpen]=useState(false);
+  const {view,error}=useSharedActivity(open?ACTIVITY_REFRESH_MS:ACTIVITY_IDLE_MS);
   const now=useActivityClock(open&&!!view?.streams.length);
   const button=useRef<HTMLButtonElement>(null),pop=useRef<HTMLDivElement>(null);
-  useEffect(()=>{
-    let live=true;
-    const load=()=>api<View>('/admin/activity').then(v=>{if(live){setView({...v,receivedAt:Date.now()});setError(undefined);}},(e:ApiClientError)=>{if(live)setError(e.message);});
-    void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},open?ACTIVITY_REFRESH_MS:15000);
-    return()=>{live=false;window.clearInterval(timer);};
-  },[open]);
   // The list opens under the button, right-aligned with it.
   const place=()=>{
     const b=button.current?.getBoundingClientRect(),p=pop.current;if(!b||!p)return;

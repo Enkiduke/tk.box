@@ -92,5 +92,8 @@ export const iptvMigrations: Migration[] = [
   // is current without reading the multi-megabyte snapshot.
   { name: 'snapshot-version', up: `ALTER TABLE iptv_sources ADD COLUMN snapshot_version INTEGER NOT NULL DEFAULT 0;
       CREATE TRIGGER iptv_snapshot_version AFTER UPDATE OF encrypted_snapshot ON iptv_sources
-        BEGIN UPDATE iptv_sources SET snapshot_version=snapshot_version+1 WHERE id=NEW.id; END;` }
+        BEGIN UPDATE iptv_sources SET snapshot_version=snapshot_version+1 WHERE id=NEW.id; END;` },
+  { name: 'iptv-health-scan-indexes', up: `
+      CREATE INDEX IF NOT EXISTS iptv_channels_eligible ON iptv_channels(source_id, event, listing, guide_exempt) WHERE present = 1 AND conflict = 0 AND listing <> 'hidden';
+      CREATE INDEX IF NOT EXISTS sports_windows_source_visible ON sports_windows(source_id, visible_from, visible_until, channel_id);` }
 ];

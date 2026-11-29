@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppError, requireThat } from '../errors.js';
 import type { ArtworkCollections, ArtworkSettings, ArtworkStore } from '../persistence/artwork-store.js';
@@ -83,6 +83,8 @@ export class ArtworkEngine {
   private collections?: CollectionsRunner;
   private collectionsStore?: CollectionsStore;
   private batch: ArtworkBatch;
+  private lastConfigText?: string;
+  private legacyJournal?: { path: string; mtimeMs: number; size: number; data: unknown };
   readonly workDir: string;
   // Called after each job that ran, whatever its outcome: even a failed or canceled one may have changed some art in Plex.
   finished?: () => void;
@@ -214,11 +216,20 @@ export class ArtworkEngine {
   keptCollections(): KeptCollections { return this.collectionsStore?.kept() ?? { updated: null, collections: [] }; }
   // The journal of downloads, in the shape both journals had ({movies: {tmdb id: {owners}}}).
   private journal() { return { movies: Object.fromEntries([...(this.collectionsStore?.downloads() ?? new Map<number, string[]>())].map(([id, owners]) => [String(id), { owners }])) }; }
+  private readLegacyJournal() {
+    const path = join(this.workDir, 'collections-state.json');
+    try {
+      const info = statSync(path);
+      if (this.legacyJournal && this.legacyJournal.path === path && this.legacyJournal.mtimeMs === info.mtimeMs && this.legacyJournal.size === info.size) return this.legacyJournal.data;
+      const data = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+      this.legacyJournal = { path, mtimeMs: info.mtimeMs, size: info.size, data };
+      return data;
+    } catch { this.legacyJournal = undefined; return null; }
+  }
   // Which collections downloaded each movie (Admin › Manage › Movies' source), from tk.box's journal and the older file
   // from before tk.box added them itself (collections-state.json, read only).
   collectionMovies() {
-    const older = (() => { try { return JSON.parse(readFileSync(join(this.workDir, 'collections-state.json'), 'utf8')) as unknown; } catch { return null; } })();
-    return collectionsByMovie([this.journal(), older], this.store.collections().definitions);
+    return collectionsByMovie([this.journal(), this.readLegacyJournal()], this.store.collections().definitions);
   }
   // The movies collections downloaded that stay off Recently added.
   hiddenFromRecent() { return hiddenDownloads(this.journal(), this.store.collections().definitions); }
@@ -272,8 +283,11 @@ export class ArtworkEngine {
     try { airings = this.airings?.(); } catch (e) { this.log('artwork: the library’s air days could not be read', { error: (e as Error).message }); }
     let homeReleases: Record<string, string> | undefined;
     try { homeReleases = this.homeReleases?.(); } catch (e) { this.log('artwork: the library’s home release days could not be read', { error: (e as Error).message }); }
-    writeFileSync(temporary, JSON.stringify(artworkConfig(inputs.settings, inputs.layouts, libraries, { plexUrl: this.paths.plexUrl, cacheDir: join(this.paths.cacheDir, 'artwork') }, inputs.collections, airings, homeReleases), null, 2), { mode: 0o600 });
+    const text = JSON.stringify(artworkConfig(inputs.settings, inputs.layouts, libraries, { plexUrl: this.paths.plexUrl, cacheDir: join(this.paths.cacheDir, 'artwork') }, inputs.collections, airings, homeReleases));
+    if (name === 'config.json' && this.lastConfigText === text && existsSync(file)) return file;
+    writeFileSync(temporary, text, { mode: 0o600 });
     renameSync(temporary, file);
+    if (name === 'config.json') this.lastConfigText = text;
     return file;
   }
   // A short run with no credentials (whether Python and its packages are installed); `output` is everything it printed.

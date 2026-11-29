@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { IptvStore, sourceCreate, sourceOrder, sourcePolicy, channelEdit, listingEdit, groupEdit, bulkListing, identityResolution, refreshSchedule } from './persistence/iptv-store.js';
 import { SourceRefresh } from './services/source-refresh.js';
 import { sourceEndpoint } from './providers/source-fetch.js';
-import { AppError } from './errors.js';
+import { AppError, requireThat } from './errors.js';
+import { parseXmltvOffThread } from './providers/xmltv-parse.js';
 import { ChannelLogos } from './providers/channel-logos.js';
 import { LogoLibrary } from './providers/logo-library.js';
 import { sportIcon, matchupLogo, smallTeamLogo } from './providers/sport-icons.js';
@@ -31,7 +32,10 @@ export function registerIptv(app:FastifyInstance,store:IptvStore,refresh:SourceR
   app.post('/api/v1/admin/iptv/sources/:id/refresh',{config:{access:'admin'}},async req=>{const {grant}=viewer(req);z.object({}).strict().parse(req.body);return refresh.refresh(grant.accountId,sourceParams(req.params));});
   app.post('/api/v1/admin/iptv/sources/:id/upload',{config:{access:'admin'},bodyLimit:17*1024*1024},async req=>{
     const {grant}=viewer(req),input=z.object({expectedRevision:revision,text:z.string().max(16*1024*1024)}).strict().parse(req.body);
-    const id=sourceParams(req.params),result=store.ingest(grant.accountId,id,input.expectedRevision,Buffer.from(input.text));refresh.published(id);return result;
+    const id=sourceParams(req.params),bytes=Buffer.from(input.text),status=store.status(id);
+    requireThat(status.revision===input.expectedRevision,'REVISION_CONFLICT','Source changed. Reload and retry.',409);
+    const result=status.kind==='xmltv'?store.ingestGuide(grant.accountId,id,input.expectedRevision,await parseXmltvOffThread(bytes)):store.ingest(grant.accountId,id,input.expectedRevision,bytes);
+    refresh.published(id);return result;
   });
   app.get('/api/v1/admin/iptv/sources/:id/candidate',{config:{access:'admin'}},async req=>{return store.candidateReview(sourceParams(req.params));});
   app.post('/api/v1/admin/iptv/sources/:id/candidate/accept',{config:{access:'admin'}},async req=>{

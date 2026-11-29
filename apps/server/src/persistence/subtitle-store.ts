@@ -184,6 +184,7 @@ export class SubtitleStore {
   markMissing(path: string) {
     prepared(this.db, 'INSERT INTO subtitle_missing(path, at) VALUES(?, ?) ON CONFLICT(path) DO UPDATE SET at = excluded.at').run(path, this.now());
   }
+  isMissing(path: string) { return !!prepared(this.db, 'SELECT 1 FROM subtitle_missing WHERE path = ?').get(path); }
   // What one file has in English, for its title's Admin dialog: English subtitles, a skip, missing (with its job), or
   // not yet checked.
   titleState(path: string): TitleSubtitle {

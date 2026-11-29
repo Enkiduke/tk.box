@@ -70,10 +70,47 @@ export class ChannelScheduler {
   forget(channelId: string) { prepared(this.db, 'DELETE FROM publications WHERE channel_id=?').run(channelId); prepared(this.db, 'DELETE FROM channels WHERE id=?').run(channelId); }
   guide(channelId: string, start: number, end: number) {
     requireThat(start < end && end - start <= 7 * 86400000, 'INVALID_WINDOW', 'Guide window must be at most seven days.');
-    const slots: Slot[] = []; let cursor = start;
+    const initial = prepared(this.db, 'SELECT value FROM publications WHERE channel_id=? AND superseded=0 AND effective_at<=? ORDER BY effective_at DESC,revision DESC LIMIT 1')
+      .get(channelId, start) as { value: string } | undefined;
+    requireThat(initial, 'CHANNEL_NOT_STARTED', 'No published program at this time.', 404);
+    const laterRows = prepared(this.db, 'SELECT effective_at, value FROM publications WHERE channel_id=? AND superseded=0 AND effective_at>? AND effective_at<? ORDER BY effective_at ASC, revision ASC')
+      .all(channelId, start, end) as { effective_at: number; value: string }[];
+    // Keep only the latest revision when multiple publications share an effective_at timestamp.
+    const upcoming: { effective_at: number; value: string }[] = [];
+    for (const row of laterRows) {
+      if (upcoming.length && upcoming.at(-1)!.effective_at === row.effective_at) upcoming[upcoming.length - 1] = row;
+      else upcoming.push(row);
+    }
+    const locate = (timeline: Timeline, at: number) => {
+      requireThat(Number.isSafeInteger(at) && at >= timeline.effectiveAt, 'CHANNEL_NOT_STARTED', 'Channel has not started.', 409);
+      let total = 0;
+      for (const e of timeline.entries) total += e.durationMs;
+      requireThat(total > 0 && Number.isSafeInteger(total), 'INVALID_TIMELINE', 'Invalid channel timeline.');
+      let offset = (at - timeline.effectiveAt) % total;
+      for (let i = 0; i < timeline.entries.length; i++) {
+        const entry = timeline.entries[i]!;
+        if (offset < entry.durationMs) return { index: i, offset };
+        offset -= entry.durationMs;
+      }
+      throw new Error('Invalid timeline');
+    };
+    const slots: Slot[] = [];
+    let cursor = start, upIdx = 0;
+    let timeline = JSON.parse(initial.value) as Timeline;
+    let pos = locate(timeline, cursor);
     while (cursor < end) {
       requireThat(slots.length < 10000, 'GUIDE_LIMIT', 'Guide contains too many entries.');
-      const slot = this.current(channelId, cursor); slots.push(slot); cursor = slot.end;
+      if (upIdx < upcoming.length && cursor >= upcoming[upIdx]!.effective_at) {
+        let nextRow = upcoming[upIdx++]!;
+        while (upIdx < upcoming.length && cursor >= upcoming[upIdx]!.effective_at) nextRow = upcoming[upIdx++]!;
+        timeline = JSON.parse(nextRow.value) as Timeline;
+        pos = locate(timeline, cursor);
+      }
+      const entry = timeline.entries[pos.index]!;
+      const slotStart = cursor - pos.offset, slotEnd = slotStart + entry.durationMs;
+      slots.push({ entry, revision: timeline.revision, start: slotStart, end: slotEnd, offsetMs: entry.mediaOffsetMs + pos.offset });
+      cursor = slotEnd;
+      pos = { index: (pos.index + 1) % timeline.entries.length, offset: 0 };
     }
     return slots;
   }

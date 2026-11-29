@@ -30,7 +30,12 @@ export function AdminConsole() {
   useEffect(()=>{if(lastCollectionJob!==undefined)invalidate('/admin/artwork/collections');},[lastCollectionJob]);
   useEffect(()=>{show=job=>{setPinned(job?keyOf(job):undefined);setOpen(true);reload();};return()=>{show=undefined;};},[]);
   // Quick while something runs; otherwise only often enough to notice a scheduled run starting.
-  useEffect(()=>{const timer=window.setInterval(reload,busy?3000:open?10000:30000);return()=>window.clearInterval(timer);},[busy,open]);
+  useEffect(()=>{
+    const tick=()=>{if(!document.hidden)reload();};
+    const timer=window.setInterval(tick,busy?3000:open?10000:30000);
+    document.addEventListener('visibilitychange',tick);
+    return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',tick);};
+  },[busy,open]);
   useEffect(()=>{document.documentElement.classList.toggle('admin-console-open',open);if(open&&latest)setSeen(keyOf(latest));},[open,latest&&keyOf(latest)]);
   useEffect(()=>()=>document.documentElement.classList.remove('admin-console-open'),[]);
   // A failure nobody has looked at yet marks the tab.
@@ -58,17 +63,23 @@ function JobOutput({job:listed,changed}:{job:Job;changed:()=>void}) {
   const base=basePath(listed.script),id=listed.id;
   const [job,setJob]=useState<JobView>(),[lines,setLines]=useState<string[]>([]),[error,setError]=useState(''),next=useRef(0),output=useRef<HTMLPreElement>(null),mutation=useMutation(changed);
   useEffect(()=>{
-    let live=true,timer=0;next.current=0;setLines([]);
+    let live=true,timer=0,waitingVisible=false;next.current=0;setLines([]);
+    const schedule=(ms:number)=>{
+      if(document.hidden){waitingVisible=true;return;}
+      timer=window.setTimeout(()=>void poll(),ms);
+    };
+    const onVisible=()=>{if(live&&waitingVisible&&!document.hidden){waitingVisible=false;void poll();}};
+    document.addEventListener('visibilitychange',onVisible);
     const poll=async()=>{
       try {
         const view=await api<JobView>(`${base}/${id}?since=${next.current}`);if(!live)return;
         // A job that finished between polls is read again from the start, from what was saved.
-        if(view.next<next.current){next.current=0;setLines([]);timer=window.setTimeout(()=>void poll(),0);return;}
+        if(view.next<next.current){next.current=0;setLines([]);schedule(0);return;}
         next.current=view.next;setJob(view);if(view.lines.length)setLines(l=>[...l,...view.lines].slice(-5000));setError('');
-        if(view.status==='running'||view.status==='queued')timer=window.setTimeout(()=>void poll(),1500);else changed();
-      } catch(e) {if(live){setError((e as Error).message);timer=window.setTimeout(()=>void poll(),5000);}}
+        if(view.status==='running'||view.status==='queued')schedule(1500);else changed();
+      } catch(e) {if(live){setError((e as Error).message);schedule(5000);}}
     };
-    void poll();return()=>{live=false;window.clearTimeout(timer);};
+    void poll();return()=>{live=false;window.clearTimeout(timer);document.removeEventListener('visibilitychange',onVisible);};
   },[id]);
   // Stays at the bottom while new lines arrive, unless the reader scrolled up. Whether to follow is decided as the reader
   // scrolls, not after new lines have already grown the output.

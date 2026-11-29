@@ -1,5 +1,6 @@
 import type { Db } from './database.js';
 import Database from 'better-sqlite3';
+import { prepared } from './statements.js';
 import type { PlexMetadata } from '../providers/plex.js';
 
 export type HistoryMedia = {
@@ -74,7 +75,7 @@ export class HistoryStore {
   // Clean Up: each account's latest watch of each movie, show and season on this Plex server, in tk.box's player or
   // Plex's own apps. Any time watched counts; channels don't.
   latestWatches(serverId: string) {
-    return this.connection().prepare(`WITH w AS (SELECT m.rating_key AS rk,json_extract(m.metadata,'$.type') AS type,
+    return prepared(this.appDb, `WITH w AS (SELECT m.rating_key AS rk,json_extract(m.metadata,'$.type') AS type,
         json_extract(m.metadata,'$.showId') AS show,json_extract(m.metadata,'$.seasonId') AS season,s.account_id AS account,s.started_at AS at
         FROM history_sessions s JOIN history_media m ON m.id=s.media_id WHERE s.source IN ('vod','plex') AND s.watch_ms>0 AND m.server_id=?)
       SELECT 'movie' AS scope,rk AS ratingKey,account,MAX(at) AS at FROM w WHERE type='movie' GROUP BY rk,account
@@ -87,7 +88,7 @@ export class HistoryStore {
   // with the latest watch, how many sessions (episodes count toward their show) and the year (a show's earliest
   // episode's), newest first.
   accountWatches(serverId: string, account: string, limit = 200) {
-    return this.connection().prepare(`WITH w AS (SELECT json_extract(m.metadata,'$.type') AS type,
+    return prepared(this.appDb, `WITH w AS (SELECT json_extract(m.metadata,'$.type') AS type,
         CASE WHEN json_extract(m.metadata,'$.type')='movie' THEN m.rating_key ELSE json_extract(m.metadata,'$.showId') END AS rk,
         CASE WHEN json_extract(m.metadata,'$.type')='movie' THEN json_extract(m.metadata,'$.title') ELSE json_extract(m.metadata,'$.showTitle') END AS title,
         json_extract(m.metadata,'$.year') AS year,m.tmdb_id AS tmdb,s.started_at AS at
@@ -101,14 +102,14 @@ export class HistoryStore {
   // Rows recorded before their title could be identified (the title-ids migration, or Plex's index not yet read), for
   // `identify` to fill. Channels have no title ids.
   unidentified(serverId: string) {
-    return (this.connection().prepare(`SELECT id,rating_key AS ratingKey,metadata FROM history_media
+    return (prepared(this.appDb, `SELECT id,rating_key AS ratingKey,metadata FROM history_media
         WHERE server_id=? AND tmdb_id IS NULL AND json_extract(metadata,'$.type') IN ('movie','episode')`)
       .all(serverId) as { id: number; ratingKey: string; metadata: string }[])
       .map(({ id, ratingKey, metadata }) => ({ id, media: { ...JSON.parse(metadata), serverId, ratingKey } as HistoryMedia }));
   }
   // Fills the title ids of the rows `unidentified` returned, where `titleIds` now knows them. Returns how many.
   identify(rows: { id: number; media: HistoryMedia }[]) {
-    const db = this.connection(), write = db.prepare('UPDATE history_media SET tmdb_id=?,tvdb_id=? WHERE id=? AND tmdb_id IS NULL');
+    const db = this.connection(), write = prepared(db, 'UPDATE history_media SET tmdb_id=?,tvdb_id=? WHERE id=? AND tmdb_id IS NULL');
     return db.transaction(() => {
       let filled = 0;
       for (const { id, media } of rows) {
@@ -121,25 +122,25 @@ export class HistoryStore {
 
   // Watch dates saved from the old watch-history service, by scope and rating key; account '' is anyone.
   importedWatches(serverId: string) {
-    return (this.connection().prepare(`SELECT scope,rating_key AS ratingKey,account,at,tmdb_id AS tmdb,tvdb_id AS tvdb FROM history_imported_watches WHERE server_id=?`)
+    return (prepared(this.appDb, `SELECT scope,rating_key AS ratingKey,account,at,tmdb_id AS tmdb,tvdb_id AS tvdb FROM history_imported_watches WHERE server_id=?`)
       .all(serverId) as { scope: 'movie' | 'show' | 'season'; ratingKey: string; account: string; at: number; tmdb: number | null; tvdb: number | null }[]);
   }
   // Saved movies and shows with no title ids yet (seasons have none: their show's is the show row's), for
   // `identifyImports` to fill.
   unidentifiedImports(serverId: string) {
-    return this.connection().prepare(`SELECT DISTINCT scope,rating_key AS ratingKey FROM history_imported_watches
+    return prepared(this.appDb, `SELECT DISTINCT scope,rating_key AS ratingKey FROM history_imported_watches
         WHERE server_id=? AND tmdb_id IS NULL AND scope IN ('movie','show')`).all(serverId) as { scope: 'movie' | 'show'; ratingKey: string }[];
   }
   identifyImports(serverId: string, rows: { scope: 'movie' | 'show'; ratingKey: string; tmdb: number; tvdb?: number }[]) {
-    const db = this.connection(), write = db.prepare('UPDATE history_imported_watches SET tmdb_id=?,tvdb_id=? WHERE server_id=? AND scope=? AND rating_key=? AND tmdb_id IS NULL');
+    const db = this.connection(), write = prepared(db, 'UPDATE history_imported_watches SET tmdb_id=?,tvdb_id=? WHERE server_id=? AND scope=? AND rating_key=? AND tmdb_id IS NULL');
     return db.transaction(() => rows.reduce((n, r) => n + write.run(r.tmdb, r.tvdb ?? null, serverId, r.scope, r.ratingKey).changes, 0))();
   }
 
   recover(since: number): HistorySession[] {
     const db = this.connection();
     return db.transaction(() => {
-      db.prepare("UPDATE history_sessions SET ended_at=observed_at,end_reason='interrupted' WHERE ended_at IS NULL").run();
-      const rows = db.prepare(`SELECT s.id,s.generation,CASE WHEN s.source='plex' THEN 'plex' END AS source,s.account_id AS accountId,s.account_name AS accountName,s.client,s.ip,s.started_at AS startedAt,
+      prepared(db, "UPDATE history_sessions SET ended_at=observed_at,end_reason='interrupted' WHERE ended_at IS NULL").run();
+      const rows = prepared(db, `SELECT s.id,s.generation,CASE WHEN s.source='plex' THEN 'plex' END AS source,s.account_id AS accountId,s.account_name AS accountName,s.client,s.ip,s.started_at AS startedAt,
         s.observed_at AS observedAt,s.position_ms AS positionMs,s.watch_ms AS watchMs,s.end_reason AS end,
         m.server_id AS serverId,m.rating_key AS ratingKey,m.metadata,s.stream
         FROM history_sessions s JOIN history_media m ON m.id=s.media_id
@@ -153,19 +154,19 @@ export class HistoryStore {
 
   checkpoint(batch: Checkpoint[]) {
     const db = this.connection();
-    const media = db.prepare(`INSERT INTO history_media(server_id,rating_key,metadata,tmdb_id,tvdb_id) VALUES(?,?,?,?,?)
+    const media = prepared(db, `INSERT INTO history_media(server_id,rating_key,metadata,tmdb_id,tvdb_id) VALUES(?,?,?,?,?)
       ON CONFLICT(server_id,rating_key,metadata) DO UPDATE SET tmdb_id=COALESCE(history_media.tmdb_id,excluded.tmdb_id),
       tvdb_id=COALESCE(history_media.tvdb_id,excluded.tvdb_id) WHERE history_media.tmdb_id IS NULL AND excluded.tmdb_id IS NOT NULL`);
-    const findMedia = db.prepare('SELECT id FROM history_media WHERE server_id=? AND rating_key=? AND metadata=?');
-    const writeSession = db.prepare(`INSERT INTO history_sessions
+    const findMedia = prepared(db, 'SELECT id FROM history_media WHERE server_id=? AND rating_key=? AND metadata=?');
+    const writeSession = prepared(db, `INSERT INTO history_sessions
       (id,source,account_id,account_name,media_id,client,ip,stream,generation,started_at,observed_at,ended_at,end_reason,watch_ms,position_ms)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       stream=excluded.stream,generation=excluded.generation,observed_at=excluded.observed_at,ended_at=excluded.ended_at,
       end_reason=excluded.end_reason,watch_ms=excluded.watch_ms,position_ms=excluded.position_ms`);
-    const writeDay = db.prepare(`INSERT INTO history_days(session_id,day,direct_ms,remux_ms,transcode_ms) VALUES(?,?,?,?,?)
+    const writeDay = prepared(db, `INSERT INTO history_days(session_id,day,direct_ms,remux_ms,transcode_ms) VALUES(?,?,?,?,?)
       ON CONFLICT(session_id,day) DO UPDATE SET direct_ms=direct_ms+excluded.direct_ms,
       remux_ms=remux_ms+excluded.remux_ms,transcode_ms=transcode_ms+excluded.transcode_ms`);
-    const writeLive = db.prepare(`INSERT INTO history_live_allocations(session_id,day,feed_id,airing_id,media_id,details,watch_ms)
+    const writeLive = prepared(db, `INSERT INTO history_live_allocations(session_id,day,feed_id,airing_id,media_id,details,watch_ms)
       VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_id,day,feed_id,airing_id) DO UPDATE SET watch_ms=watch_ms+excluded.watch_ms`);
     const targetId = (target: HistoryTarget) => {
       const { serverId, ratingKey, ...snapshot } = target;

@@ -1,5 +1,6 @@
 import type { HistoryGraphs, HistoryListRow, HistoryMediaRank, HistorySessionDetail, HistorySort, HistorySummary, HistoryUsage, HistoryUserDetail, HistoryUserRank } from '../../../../packages/contracts/src/index.js';
 import type { Db } from './database.js';
+import { prepared } from './statements.js';
 import { requireThat } from '../errors.js';
 import type { HistoryMediaFilter, HistoryRange, HistorySessionFilter } from '../history-api.js';
 
@@ -33,14 +34,20 @@ const titleOf = (metadata: string) => {
 const playerOf = (client: string) => client.split(' · ')[0] || 'Unknown';
 const platformOf = (client: string) => { const p = client.split(' · ')[1]; return p ? p[0]!.toUpperCase() + p.slice(1) : 'Unknown'; };
 // Sessions counted by a name (case-insensitive), most used first.
+function addUsage(by: Map<string, HistoryUsage>, name: string, watchMs: number, at: number) {
+  const key = name.toLowerCase();
+  let u = by.get(key);
+  if (!u) by.set(key, u = { name, sessions: 0, watchMs: 0, lastAt: 0 });
+  u.sessions++; u.watchMs += watchMs;
+  if (at > u.lastAt) u.lastAt = at;
+}
+function finishUsage(by: Map<string, HistoryUsage>): HistoryUsage[] {
+  return [...by.values()].sort((a, b) => b.sessions - a.sessions || b.watchMs - a.watchMs).slice(0, 20);
+}
 function usage(rows: { name: string; watchMs: number; at: number }[]): HistoryUsage[] {
   const by = new Map<string, HistoryUsage>();
-  for (const r of rows) {
-    const key = r.name.toLowerCase(), u = by.get(key) ?? { name: r.name, sessions: 0, watchMs: 0, lastAt: 0 };
-    u.sessions++; u.watchMs += r.watchMs; u.lastAt = Math.max(u.lastAt, r.at);
-    by.set(key, u);
-  }
-  return [...by.values()].sort((a, b) => b.sessions - a.sessions || b.watchMs - a.watchMs).slice(0, 20);
+  for (const r of rows) addUsage(by, r.name, r.watchMs, r.at);
+  return finishUsage(by);
 }
 // A session that ended a moment ago may still resume (PlaybackHistory's resume window), which would write it back.
 const RESUME_GUARD_MS = 5 * 60000;
@@ -69,13 +76,13 @@ export class HistoryReports {
   constructor(private db: Db) {}
   summary(filter: HistoryRange): HistorySummary {
     const range = scope(filter, true), sessions = scope(filter);
-    const days = this.db.prepare(`SELECT d.day,SUM(d.direct_ms+d.remux_ms+d.transcode_ms) AS watchMs
+    const days = prepared(this.db, `SELECT d.day,SUM(d.direct_ms+d.remux_ms+d.transcode_ms) AS watchMs
       FROM history_days d JOIN history_sessions s ON s.id=d.session_id${range.sql()}
       GROUP BY d.day ORDER BY d.day DESC LIMIT 366`).all(...range.bindings) as HistorySummary['days'];
-    const totals = this.db.prepare(`SELECT COALESCE(SUM(d.direct_ms+d.remux_ms+d.transcode_ms),0) AS watchMs,
+    const totals = prepared(this.db, `SELECT COALESCE(SUM(d.direct_ms+d.remux_ms+d.transcode_ms),0) AS watchMs,
       COUNT(DISTINCT s.account_id) AS viewers FROM history_days d JOIN history_sessions s ON s.id=d.session_id${range.sql()}`)
       .get(...range.bindings) as Pick<HistorySummary, 'viewers' | 'watchMs'>;
-    const delivery = this.db.prepare(`SELECT COUNT(*) AS sessions,COUNT(*) FILTER(WHERE mode='direct') AS direct,
+    const delivery = prepared(this.db, `SELECT COUNT(*) AS sessions,COUNT(*) FILTER(WHERE mode='direct') AS direct,
       COUNT(*) FILTER(WHERE mode='remux') AS remux,COUNT(*) FILTER(WHERE mode='transcode') AS transcode
       FROM (SELECT CASE WHEN direct>=remux AND direct>=transcode THEN 'direct'
         WHEN remux>=transcode THEN 'remux' ELSE 'transcode' END AS mode
@@ -86,12 +93,12 @@ export class HistoryReports {
   }
   users(filter: HistoryRange): HistoryUserRank[] {
     const range = scope(filter, true);
-    const rows = this.db.prepare(`SELECT s.account_id AS id,COALESCE(MAX(s.account_name),'Plex user '||s.account_id) AS title,
+    const rows = prepared(this.db, `SELECT s.account_id AS id,COALESCE(MAX(s.account_name),'Plex user '||s.account_id) AS title,
       COUNT(DISTINCT s.id) AS sessions,SUM(d.direct_ms+d.remux_ms+d.transcode_ms) AS watchMs,1 AS viewers,
       MAX(s.started_at) AS lastAt,COUNT(DISTINCT s.client) AS players
       FROM history_days d JOIN history_sessions s ON s.id=d.session_id${range.sql()}
       GROUP BY s.account_id ORDER BY watchMs DESC,s.account_id LIMIT 100`).all(...range.bindings) as Omit<HistoryUserRank, 'lastTitle' | 'lastClient' | 'lastIp'>[];
-    const last = this.db.prepare(`SELECT s.client,s.ip,m.metadata FROM history_sessions s JOIN history_media m ON m.id=s.media_id
+    const last = prepared(this.db, `SELECT s.client,s.ip,m.metadata FROM history_sessions s JOIN history_media m ON m.id=s.media_id
       WHERE s.account_id=? AND s.started_at=? LIMIT 1`);
     return rows.map(row => {
       const l = last.get(row.id, row.lastAt) as { client: string; ip: string | null; metadata: string } | undefined;
@@ -101,45 +108,52 @@ export class HistoryReports {
   // One viewer's addresses, players and sources over the range.
   user(id: string, filter: HistoryRange): HistoryUserDetail {
     const range = scope({ ...filter, user: id });
-    const rows = this.db.prepare(`SELECT COALESCE(s.ip,'') AS ip,s.client,s.source,s.watch_ms AS watchMs,s.started_at AS at
+    const rows = prepared(this.db, `SELECT COALESCE(s.ip,'') AS ip,s.client,s.source,s.watch_ms AS watchMs,s.started_at AS at
       FROM history_sessions s${range.sql()} ORDER BY s.started_at DESC LIMIT 20000`).all(...range.bindings) as
       { ip: string; client: string; source: string; watchMs: number; at: number }[];
-    return { ips: usage(rows.map(r => ({ ...r, name: r.ip }))), players: usage(rows.map(r => ({ ...r, name: r.client }))),
-      sources: usage(rows.map(r => ({ ...r, name: r.source }))) };
+    const ips = new Map<string, HistoryUsage>(), players = new Map<string, HistoryUsage>(), sources = new Map<string, HistoryUsage>();
+    for (const r of rows) {
+      addUsage(ips, r.ip, r.watchMs, r.at);
+      addUsage(players, r.client, r.watchMs, r.at);
+      addUsage(sources, r.source, r.watchMs, r.at);
+    }
+    return { ips: finishUsage(ips), players: finishUsage(players), sources: finishUsage(sources) };
   }
   graphs(filter: HistoryRange): HistoryGraphs {
     const range = scope(filter), dayRange = scope(filter, true);
-    const rows = this.db.prepare(`SELECT s.started_at AS startedAt,COALESCE(s.ended_at,s.observed_at) AS endedAt,s.watch_ms AS watchMs,s.client
+    const rows = prepared(this.db, `SELECT s.started_at AS startedAt,COALESCE(s.ended_at,s.observed_at) AS endedAt,s.watch_ms AS watchMs,s.client
       FROM history_sessions s${range.sql()} ORDER BY s.started_at DESC LIMIT 100000`).all(...range.bindings) as
       { startedAt: number; endedAt: number; watchMs: number; client: string }[];
     const weekdays = Array.from({ length: 7 }, () => ({ sessions: 0, watchMs: 0 })), hours = Array.from({ length: 24 }, () => ({ sessions: 0, watchMs: 0 }));
-    const edges: [number, number][] = [];
+    const edges: [number, number][] = [], players = new Map<string, HistoryUsage>(), platforms = new Map<string, HistoryUsage>();
+    const at = new Date(0);
     for (const r of rows) {
-      const at = new Date(r.startedAt), w = weekdays[at.getDay()]!, h = hours[at.getHours()]!;
+      at.setTime(r.startedAt);
+      const w = weekdays[at.getDay()]!, h = hours[at.getHours()]!;
       w.sessions++; w.watchMs += r.watchMs; h.sessions++; h.watchMs += r.watchMs;
       edges.push([r.startedAt, 1], [Math.max(r.startedAt, r.endedAt), -1]);
+      addUsage(players, playerOf(r.client), r.watchMs, r.startedAt);
+      addUsage(platforms, platformOf(r.client), r.watchMs, r.startedAt);
     }
     // Most streams at once. Ends sort before starts at the same instant, so back-to-back plays don't count as overlapping.
     edges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     let open = 0, peak: HistoryGraphs['peak'] = null;
-    for (const [at, change] of edges) { open += change; if (open > (peak?.streams ?? 0)) peak = { streams: open, at }; }
-    const days = this.db.prepare(`SELECT d.day,SUM(d.direct_ms) AS direct,SUM(d.remux_ms) AS remux,SUM(d.transcode_ms) AS transcode
+    for (const [t, change] of edges) { open += change; if (open > (peak?.streams ?? 0)) peak = { streams: open, at: t }; }
+    const days = prepared(this.db, `SELECT d.day,SUM(d.direct_ms) AS direct,SUM(d.remux_ms) AS remux,SUM(d.transcode_ms) AS transcode
       FROM history_days d JOIN history_sessions s ON s.id=d.session_id${dayRange.sql()} GROUP BY d.day ORDER BY d.day DESC LIMIT 366`)
       .all(...dayRange.bindings) as HistoryGraphs['days'];
-    return { weekdays, hours, peak, days: days.reverse(),
-      players: usage(rows.map(r => ({ name: playerOf(r.client), watchMs: r.watchMs, at: r.startedAt }))),
-      platforms: usage(rows.map(r => ({ name: platformOf(r.client), watchMs: r.watchMs, at: r.startedAt }))) };
+    return { weekdays, hours, peak, days: days.reverse(), players: finishUsage(players), platforms: finishUsage(platforms) };
   }
   // Removes one finished session and its totals.
   remove(id: string, now = Date.now()) {
-    const row = this.db.prepare('SELECT ended_at AS endedAt,observed_at AS observedAt FROM history_sessions WHERE id=?').get(id) as
+    const row = prepared(this.db, 'SELECT ended_at AS endedAt,observed_at AS observedAt FROM history_sessions WHERE id=?').get(id) as
       { endedAt: number | null; observedAt: number } | undefined;
     requireThat(row, 'HISTORY_NOT_FOUND', 'This session could not be found.', 404);
     requireThat(row.endedAt !== null && now - row.observedAt >= RESUME_GUARD_MS, 'HISTORY_OPEN', 'This session ended too recently to delete. Try again in a few minutes.', 409);
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM history_live_allocations WHERE session_id=?').run(id);
-      this.db.prepare('DELETE FROM history_days WHERE session_id=?').run(id);
-      this.db.prepare('DELETE FROM history_sessions WHERE id=?').run(id);
+      prepared(this.db, 'DELETE FROM history_live_allocations WHERE session_id=?').run(id);
+      prepared(this.db, 'DELETE FROM history_days WHERE session_id=?').run(id);
+      prepared(this.db, 'DELETE FROM history_sessions WHERE id=?').run(id);
     })();
   }
   media(filter: HistoryMediaFilter): HistoryMediaRank[] {

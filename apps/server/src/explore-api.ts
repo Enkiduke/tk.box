@@ -43,6 +43,8 @@ export class ExploreCache {
   private entries=new TtlCache<Promise<unknown>>(2000);
   get<T>(account:string,key:string,ttl:number,read:()=>Promise<T>,now=Date.now()):Promise<T> {return this.entries.remember(`${account}
 ${key}`,ttl,read,now);}
+  // Shared across all accounts for purely public catalog data (IMDb/RT/TMDB ratings).
+  getPublic<T>(key:string,ttl:number,read:()=>Promise<T>,now=Date.now()):Promise<T> {return this.entries.remember(`public\0${key}`,ttl,read,now);}
   forget(account?:string) {if(account===undefined)this.entries.clear();else this.entries.deleteWhere(id=>id.startsWith(`${account}
 `));}
 }
@@ -172,11 +174,13 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
       const streaming=streamingRow?await streamingScope({region,provider,providers}):undefined;
       const {kind:mediaKind,...otherFilters}=filter;
       if (!filtering(otherFilters)) return labelled(await tmdb.page(def,at,streaming,mediaKind));
-      const narrowed=withViewerFilters(def,filter),pages:ExplorePage[]=[];
-      for (let i=0;i<FILTER_SPAN;i++) {
-        const result=await tmdb.page(narrowed,(at-1)*FILTER_SPAN+i+1,streaming,mediaKind);
-        pages.push(result);
-        if (!result.hasMore) break;
+      const narrowed=withViewerFilters(def,filter),firstPage=(at-1)*FILTER_SPAN+1;
+      const head=await tmdb.page(narrowed,firstPage,streaming,mediaKind),pages:ExplorePage[]=[head];
+      if (head.hasMore) {
+        for (const next of await Promise.all(Array.from({length:FILTER_SPAN-1},(_,i)=>tmdb.page(narrowed,firstPage+i+1,streaming,mediaKind).catch(()=>undefined)))) {
+          if (!next || !pages.at(-1)!.hasMore) break;
+          pages.push(next);
+        }
       }
       const {items}=await labelled({items:interleave([pages.flatMap(p=>p.items)])});
       return {items:items.filter(item=>passes(item,filter)),page:at,hasMore:!!pages.at(-1)?.hasMore} satisfies ExplorePage;
@@ -212,8 +216,8 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
   });
   // Visible posters need only scores. Opening a title also reads its watchlist, library and request state.
   // A card's scores Plex or TMDB left out of its row: from the title's Discover metadata, and TMDB's own score.
-  const ratingsOf=(account:string,token:string,input:{kind:'movie'|'show';plex?:string;tmdb?:number})=>
-    cache.get(account,`ratings:${tmdbClient.credentialGeneration()}:${input.kind}:${input.plex??''}:${input.tmdb??''}`,DETAILS_MS,async()=>{
+  const ratingsOf=(token:string,input:{kind:'movie'|'show';plex?:string;tmdb?:number})=>
+    cache.getPublic(`ratings:${tmdbClient.credentialGeneration()}:${input.kind}:${input.plex??''}:${input.tmdb??''}`,DETAILS_MS,async()=>{
       const meta=input.plex?await discover.metadata(token,input.plex):await discover.match(token,input.kind,{tmdb:input.tmdb});
       let ratings=meta?externalRatings(meta)??[]:[];
       if(!input.plex&&meta?.ratingKey&&(!ratings.some(r=>r.source==='imdb')||!ratings.some(r=>r.source==='tomatometer'))){
@@ -231,19 +235,23 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
   app.get('/api/v1/explore/ratings',{config:{access:'viewer',rateLimit:{max:600,timeWindow:60000}}},async request=>{
     const input=ids.pick({plex:true,tmdb:true}).extend({kind}).strict().parse(request.query);
     requireThat(input.plex||input.tmdb,'INVALID_REQUEST','Choose a title.',400);
-    const {account,token}=await viewer(request);
-    return ratingsOf(account,token,input);
+    const {token}=await viewer(request);
+    return ratingsOf(token,input);
   });
   // The cards on screen in one request: each `t` is `kind:plex:tmdb` (either ID may be empty), answered under the same
   // string. A title whose lookup fails comes back with no scores rather than failing the rest.
   app.get('/api/v1/explore/ratings/batch',{config:{access:'viewer',rateLimit:{max:300,timeWindow:60000}}},async request=>{
     const {t}=z.object({t:z.union([ratingTitle,z.array(ratingTitle).min(1).max(RATINGS_BATCH)])}).strict().parse(request.query);
-    const titles=[...new Set(Array.isArray(t)?t:[t])],{account,token}=await viewer(request),ratings:Record<string,ExternalRating[]>={};
-    // All at once, as the cards' own requests were: the batch answers when its slowest title does.
-    await Promise.all(titles.map(async title=>{
-      const [media,plex,tmdb]=title.split(':') as ['movie'|'show',string,string];
-      ratings[title]=await ratingsOf(account,token,{kind:media,...(plex?{plex}:{}),...(tmdb?{tmdb:Number(tmdb)}:{})}).catch(()=>[]);
-    }));
+    const titles=[...new Set(Array.isArray(t)?t:[t])],{token}=await viewer(request),ratings:Record<string,ExternalRating[]>={};
+    let next=0;
+    const worker=async()=>{
+      while(next<titles.length){
+        const title=titles[next++]!;
+        const [media,plex,tmdb]=title.split(':') as ['movie'|'show',string,string];
+        ratings[title]=await ratingsOf(token,{kind:media,...(plex?{plex}:{}),...(tmdb?{tmdb:Number(tmdb)}:{})}).catch(()=>[]);
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(8,titles.length)},worker));
     return {ratings};
   });
   app.get('/api/v1/explore/details',{config:{access:'viewer'}},async request=>{
@@ -372,11 +380,18 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
   }
   // Use the cached TMDB title when Plex omits a field required by the filter.
   async function filtered(items:ExploreItem[],filter:ExploreFilter) {
-    const filled=await Promise.all(items.filter(item=>!filter.kind||item.kind===filter.kind).map(async item=>{
-      if(!lacking(item,filter)||!item.ids.tmdb||!tmdbClient.configured())return item;
-      const facts=(await titleDiscovery.details(item.kind==='show'?'tv':'movie',item.ids,'US').catch(()=>undefined))?.item;
-      return facts?{...item,language:item.language??facts.language,genres:item.genres?.length?item.genres:facts.genres,year:item.year??facts.year,rating:item.rating??facts.rating,ratings:mergeRatings(item.ratings,facts.ratings)}:item;
-    }));
+    const candidates=items.filter(item=>!filter.kind||item.kind===filter.kind);
+    const filled=[...candidates];
+    let next=0;
+    const worker=async()=>{
+      while(next<candidates.length){
+        const i=next++,item=candidates[i]!;
+        if(!lacking(item,filter)||!item.ids.tmdb||!tmdbClient.configured())continue;
+        const facts=(await titleDiscovery.details(item.kind==='show'?'tv':'movie',item.ids,'US').catch(()=>undefined))?.item;
+        if(facts)filled[i]={...item,language:item.language??facts.language,genres:item.genres?.length?item.genres:facts.genres,year:item.year??facts.year,rating:item.rating??facts.rating,ratings:mergeRatings(item.ratings,facts.ratings)};
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(6,candidates.length)},worker));
     return filled.filter(item=>passes(item,filter));
   }
   // tk.box's request labels on Plex and TMDB titles: on this server, partly, downloading or requested.

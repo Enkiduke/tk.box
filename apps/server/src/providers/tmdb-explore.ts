@@ -179,9 +179,17 @@ export class TmdbExplore {
   // With new seasons counted, a show is judged by its latest season too: looked up when its first air date doesn't pass.
   async withPremieres(p:Plan, items:Candidate[], now:number) {
     if (!countsSeasons(p)) return items;
-    const today = date(now);
-    return Promise.all(items.map(async c => c.item.kind !== 'show' || c.seasonPremiere || releasedWithin(p,c,now) ? c
-      : {...c, seasonPremiere:await this.seasonPremiere(c.item.ids.tmdb!,today)}));
+    const today = date(now), out = [...items];
+    let next = 0;
+    const worker = async () => {
+      while (next < items.length) {
+        const i = next++, c = items[i]!;
+        if (c.item.kind !== 'show' || c.seasonPremiere || releasedWithin(p, c, now)) continue;
+        out[i] = { ...c, seasonPremiere: await this.seasonPremiere(c.item.ids.tmdb!, today) };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, items.length) }, worker));
+    return out;
   }
   // A discover page keeping only shows out (or back) within the window, when new seasons count.
   private async recentPage(type:TitleKind, result:Result, p:Plan, now:number):Promise<Result> {
@@ -190,7 +198,16 @@ export class TmdbExplore {
   }
   async returningSeasons(items:Candidate[], now:number, limit=40) {
     const shows = mixCandidates([items]).filter(c=>c.item.kind==='show').slice(0,limit), today=date(now);
-    return new Map(await Promise.all(shows.map(async ({item})=>[item.key,await this.seasonPremiere(item.ids.tmdb!,today)] as const)));
+    const out = new Map<string, string | undefined>();
+    let next = 0;
+    const worker = async () => {
+      while (next < shows.length) {
+        const { item } = shows[next++]!;
+        out.set(item.key, await this.seasonPremiere(item.ids.tmdb!, today));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, shows.length) }, worker));
+    return out;
   }
   private async discoverSnapshot(type:TitleKind, now:number, params:Record<string,string>, p:Plan, ids:ExploreSignalId[]): Promise<DiscoverSnapshot> {
     const today = date(now);

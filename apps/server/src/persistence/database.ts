@@ -25,13 +25,14 @@ export const coreMigrations: Migration[] = [
   // These three were created by their store (or the key check) on every start, so they keep IF NOT EXISTS.
   { name: 'service-keys', up: 'CREATE TABLE IF NOT EXISTS service_keys(name TEXT PRIMARY KEY, sealed TEXT NOT NULL)' },
   { name: 'extra-admins', up: 'CREATE TABLE IF NOT EXISTS extra_admins(account_id TEXT PRIMARY KEY, name TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL)' },
-  { name: 'key-check', up: 'CREATE TABLE IF NOT EXISTS key_check(id INTEGER PRIMARY KEY CHECK(id=1), sealed TEXT NOT NULL)' }
+  { name: 'key-check', up: 'CREATE TABLE IF NOT EXISTS key_check(id INTEGER PRIMARY KEY CHECK(id=1), sealed TEXT NOT NULL)' },
+  { name: 'audit-lookup-index', up: 'CREATE INDEX IF NOT EXISTS audit_actor_event_at ON audit(actor, event, at)' }
 ];
 
 export function openDatabase(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new Database(path);
-  db.pragma('foreign_keys = ON'); db.pragma('journal_mode = WAL'); db.pragma('busy_timeout = 5000');
+  db.pragma('foreign_keys = ON'); db.pragma('journal_mode = WAL'); db.pragma('synchronous = NORMAL'); db.pragma('busy_timeout = 5000'); db.pragma('cache_size = -16000'); db.pragma('temp_store = MEMORY');
   migrate(db, 'core', coreMigrations);
   return db;
 }

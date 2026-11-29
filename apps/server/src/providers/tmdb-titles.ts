@@ -11,9 +11,15 @@ export type TitleMember = { rating_key?: string; tmdb_id?: number; imdb_id?: str
 type Row = { id?: unknown; title?: unknown; name?: unknown; release_date?: unknown; first_air_date?: unknown; poster_path?: unknown };
 const DAY_MS = 86400000, MAX_CACHED = 3000;
 type Cached = { until: number; savedAt?: number; data?: unknown; pending?: Promise<unknown> };
+type TitleCached = { baseSavedAt: number; notFound: boolean; fields: Map<string, number>; data?: Record<string, unknown> };
+type PendingTitle = { fields: Set<string>; promise: Promise<unknown> };
+const TITLE_DETAIL_PATH = /^\/(?:movie|tv)\/\d+$/;
+const parseAppend = (raw: string | undefined) => raw ? [...new Set(raw.split(',').map(s => s.trim()).filter(Boolean))].sort() : [];
 
 export class TmdbTitles {
   private cache = new Map<string, Cached>();
+  private titleCache = new Map<string, TitleCached>();
+  private titlePending = new Map<string, PendingTitle[]>();
   private credential?: string;
   private generation = 0;
   private active = 0;
@@ -24,6 +30,8 @@ export class TmdbTitles {
     if (this.credential !== key) {
       this.credential = key;
       this.cache.clear();
+      this.titleCache.clear();
+      this.titlePending.clear();
       this.generation++;
     }
     return this.generation;
@@ -45,13 +53,26 @@ export class TmdbTitles {
   async get(path: string, params: Record<string, string> = {}, ttl = DAY_MS): Promise<unknown> {
     const generation = this.credentialGeneration(), key = this.credential;
     requireThat(key, 'TMDB_KEY_MISSING', 'Add a TMDB key in Admin › Connections.', 409);
-    const query = new URLSearchParams(params); query.sort();
-    const id = `${path}?${query}`, hit = this.cache.get(id), now = this.now();
+    const normalizedParams = params.append_to_response ? { ...params, append_to_response: parseAppend(params.append_to_response).join(',') } : params;
+    const cacheQuery = new URLSearchParams(normalizedParams); cacheQuery.sort();
+    const id = `${path}?${cacheQuery}`, hit = this.cache.get(id), now = this.now();
     if (hit?.pending) return hit.pending;
     if (hit && hit.until > now) return hit.data;
+    const isTitleDetail = TITLE_DETAIL_PATH.test(path) && [...cacheQuery.keys()].every(k => k === 'append_to_response');
+    const appendFields = isTitleDetail ? parseAppend(normalizedParams.append_to_response) : [];
+    if (isTitleDetail) {
+      const merged = this.titleCache.get(path);
+      if (merged && merged.baseSavedAt + ttl > now && (merged.notFound || appendFields.every(f => (merged.fields.get(f) ?? 0) + ttl > now))) {
+        return merged.notFound ? undefined : merged.data;
+      }
+      const inflight = this.titlePending.get(path)?.find(p => appendFields.every(f => p.fields.has(f)));
+      if (inflight) return inflight.promise;
+    }
+    const query = new URLSearchParams(params); query.sort();
     const url = new URL(`https://api.themoviedb.org/3${path}`);
     url.search = query.toString(); url.searchParams.set('api_key', key);
     const entry: Cached = { until: 0, savedAt: hit?.savedAt, data: hit?.data };
+    const pendingItem: PendingTitle | undefined = isTitleDetail ? { fields: new Set(appendFields), promise: undefined! } : undefined;
     entry.pending = this.limited(async () => {
       requireThat(this.credentialGeneration() === generation, 'TMDB_KEY_CHANGED', 'TMDB settings changed. Try again.', 409);
       const r = await remoteJson(url, {}, 'TMDB', this.transport, 10000);
@@ -61,6 +82,7 @@ export class TmdbTitles {
     }).then(data => {
       requireThat(this.credentialGeneration() === generation, 'TMDB_KEY_CHANGED', 'TMDB settings changed. Try again.', 409);
       entry.savedAt = this.now(); entry.until = entry.savedAt + ttl; entry.data = data;
+      if (isTitleDetail) this.rememberTitle(path, appendFields, data, entry.savedAt);
       return data;
     }).catch(error => {
       if (this.credentialGeneration() === generation && error?.code === 'CATALOG_UNAVAILABLE' &&
@@ -72,11 +94,38 @@ export class TmdbTitles {
       throw error;
     }).finally(() => {
       entry.pending = undefined;
+      if (pendingItem) {
+        const list = this.titlePending.get(path);
+        if (list) {
+          const idx = list.indexOf(pendingItem);
+          if (idx >= 0) list.splice(idx, 1);
+          if (!list.length) this.titlePending.delete(path);
+        }
+      }
       this.trim();
     });
+    if (pendingItem) {
+      pendingItem.promise = entry.pending;
+      const list = this.titlePending.get(path);
+      if (list) list.push(pendingItem); else this.titlePending.set(path, [pendingItem]);
+    }
     this.cache.delete(id); this.cache.set(id, entry);
     this.trim();
     return entry.pending;
+  }
+  private rememberTitle(path: string, appendFields: string[], data: unknown, savedAt: number) {
+    if (data === undefined) {
+      this.titleCache.delete(path);
+      this.titleCache.set(path, { baseSavedAt: savedAt, notFound: true, fields: new Map() });
+    } else if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const prior = this.titleCache.get(path);
+      const fields = prior && !prior.notFound ? new Map(prior.fields) : new Map<string, number>();
+      for (const f of appendFields) fields.set(f, savedAt);
+      const mergedData = prior && !prior.notFound && prior.data ? { ...prior.data, ...(data as Record<string, unknown>) } : { ...(data as Record<string, unknown>) };
+      this.titleCache.delete(path);
+      this.titleCache.set(path, { baseSavedAt: savedAt, notFound: false, fields, data: mergedData });
+    }
+    while (this.titleCache.size > MAX_CACHED) this.titleCache.delete(this.titleCache.keys().next().value!);
   }
   private trim() {
     if (this.cache.size <= MAX_CACHED) return;

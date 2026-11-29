@@ -21,7 +21,7 @@ import type { ClientCheck, DownloadStatus } from '../providers/download-status.j
 import { stallClock } from '../providers/qbittorrent.js';
 import type { TmdbTitles } from '../providers/tmdb-titles.js';
 import { withAirTimes, type TvmazeAiring } from '../providers/tvmaze.js';
-import type { EpisodeRef, Grab, LibraryFileRow, LibrarySettings, LibraryStore, LibraryTitle, OutKind, Released, RunnerUp } from '../persistence/library-store.js';
+import type { EpisodeRef, EpisodeRow, Grab, LibraryFileRow, LibrarySettings, LibraryStore, LibraryTitle, OutKind, Released, RunnerUp, SeasonRow } from '../persistence/library-store.js';
 import { CEILING, DEAD_CEILING, POST_LIMIT, PRE_DOWNLOAD_LIMIT, RECHECK, SKIP_FOR, VERDICT_POLLS, WARM_UP, budgetMs, judge, likelyFaster, newWatch, noCompleteCopy, stageClock, strike,
   swapTierLimit, type Watch } from './download-health.js';
 import type { BusEvents, TitleChange } from '../modules/bus.js';
@@ -548,7 +548,7 @@ export class Library {
 
   private have(title: LibraryTitle, file: LibraryFileRow | undefined) {
     if (!file) return undefined;
-    const grabbedAt = this.store.grabbedAt(file.grabId), preHome = this.preHome(title, file, grabbedAt);
+    const grabbedAt = this.store.grabbedAt(file.grabId), preHome = this.preHome(title, file, { at: grabbedAt });
     // Its score under the title's profile as it is now, from the name it was grabbed by. With no release name it has no
     // score, and upgrades by tier only.
     const scored = file.releaseName ? scoreFormats({ parsed: parseRelease(file.releaseName), quality: file.quality }, this.store.formats(), this.profile(title).scores) : undefined;
@@ -558,8 +558,10 @@ export class Library {
   }
   // A movie's file grabbed before its home release (a WEB then is a relabelled cam), once the movie is out at home: it's
   // searched for again and replaced (wanted.ts grabbedBeforeHome, pick-rules `preHome`).
-  private preHome(title: LibraryTitle, file: LibraryFileRow, grabbedAt = this.store.grabbedAt(file.grabId)) {
-    return title.kind === 'movie' && isOut(title.released, this.now()) && grabbedBeforeHome(title.released, { quality: file.quality, ...(grabbedAt ? { grabbedAt } : {}) });
+  private preHome(title: LibraryTitle, file: LibraryFileRow, knownGrabbedAt?: { at?: number }) {
+    if (title.kind !== 'movie' || EARLY_COPIES.has(file.quality) || !isOut(title.released, this.now())) return false;
+    const grabbedAt = knownGrabbedAt ? knownGrabbedAt.at : this.store.grabbedAt(file.grabId);
+    return grabbedBeforeHome(title.released, { quality: file.quality, ...(grabbedAt ? { grabbedAt } : {}) });
   }
   wanted(title: LibraryTitle): Wanted {
     const profile = this.profile(title), file = this.store.files(title.id)[0];
@@ -592,13 +594,16 @@ export class Library {
   // ---- Shows ----
 
   // A show's episodes with their files (tk.box's records) and whether Plex holds each, and what to search now.
-  private showState(title: LibraryTitle) {
-    const files = this.store.episodeFiles(title.id), plex = this.deps.plex.showEpisodes?.(title.tmdbId, title.tvdbId);
-    const episodes = this.store.episodes(title.id).map(e => {
+  private buildShowState(title: LibraryTitle, seasons: SeasonRow[], rawEpisodes: EpisodeRow[], files: Map<string, LibraryFileRow>) {
+    const plex = this.deps.plex.showEpisodes?.(title.tmdbId, title.tvdbId);
+    const episodes = rawEpisodes.map(e => {
       const key = `${e.season}:${e.episode}`, file = files.get(key);
       return { ...e, ...(file ? { file } : {}), ...(plex?.has(key) ? { inPlex: true } : {}) };
     });
-    return { seasons: this.store.seasons(title.id), episodes, files };
+    return { seasons, episodes, files };
+  }
+  private showState(title: LibraryTitle) {
+    return this.buildShowState(title, this.store.seasons(title.id), this.store.episodes(title.id), this.store.episodeFiles(title.id));
   }
   // `at`: as it will be then (the sweep looks ahead to its next run).
   private scopesOf(title: LibraryTitle, state = this.showState(title), at = this.now()) {
@@ -1349,12 +1354,19 @@ export class Library {
     return [...this.wantedMovies(), ...this.wantedShows()];
   }
   private wantedShows(): WantedItem[] {
-    const now = this.now(), open = this.store.activeGrabs();
+    const now = this.now(), profiles = this.store.profileMap(), fallback = builtInProfile('standard')!.profile;
+    const allSeasons = this.store.allSeasons(), allEpisodes = this.store.allEpisodes(), allFiles = this.store.allEpisodeFiles(), searches = this.store.allSearches();
+    const openByTitle = new Map<number, Grab[]>();
+    for (const g of this.store.activeGrabs()) {
+      const list = openByTitle.get(g.titleId);
+      if (list) list.push(g); else openByTitle.set(g.titleId, [g]);
+    }
     return this.store.monitoredShows().flatMap(title => {
-      const state = this.showState(title), grabs = open.filter(g => g.titleId === title.id);
-      return showScopes({ monitor: title.monitor, paused: false }, state.seasons, state.episodes, this.profile(title), now).map(scope => {
+      const state = this.buildShowState(title, allSeasons.get(title.id) ?? [], allEpisodes.get(title.id) ?? [], allFiles.get(title.id) ?? new Map());
+      const grabs = openByTitle.get(title.id) ?? [], profile = profiles.get(title.profileId)?.value ?? fallback;
+      return showScopes({ monitor: title.monitor, paused: false }, state.seasons, state.episodes, profile, now).map(scope => {
         const episodes = state.episodes.filter(e => e.season === scope.season && scope.episodes.includes(e.episode));
-        const one = scope.episode !== undefined ? episodes[0] : undefined, search = this.store.search(title.id, scope.scope);
+        const one = scope.episode !== undefined ? episodes[0] : undefined, search = searches.get(`${title.id}:${scope.scope}`);
         const grab = grabs.find(g => g.episodes.some(([s, e]) => s === scope.season && scope.episodes.includes(e)));
         return { kind: 'show' as const, id: title.id, tmdbId: title.tmdbId, title: title.title, ...(title.year ? { year: title.year } : {}), addedAt: title.addedAt,
           scope: scope.scope, episodes: scope.episodes.length, ...(one?.name ? { episodeName: one.name } : {}), ...(one?.airAt !== undefined ? { airedAt: one.airAt } : {}),
@@ -1366,10 +1378,15 @@ export class Library {
     });
   }
   private wantedMovies(): WantedItem[] {
+    const profiles = this.store.profileMap(), fallback = builtInProfile('standard')!.profile;
+    const movieFiles = this.store.newestMovieFiles(), searches = this.store.allSearches();
+    const openByTitle = new Map<number, Grab>();
+    for (const g of this.store.activeGrabs()) openByTitle.set(g.titleId, g);
     return this.store.monitoredMovies().flatMap(title => {
-      const file = this.store.files(title.id)[0], search = this.store.search(title.id, 'movie'), grab = this.store.openGrabFor(title.id);
+      const file = movieFiles.get(title.id), search = searches.get(`${title.id}:movie`), grab = openByTitle.get(title.id);
+      const profile = profiles.get(title.profileId)?.value ?? fallback;
       const wanted = movieWanted({ monitor: title.monitor, paused: false, inPlex: this.deps.plex.has(title.tmdbId),
-        ...(file ? { file: { quality: file.quality, preHome: this.preHome(title, file) } } : {}) }, this.profile(title));
+        ...(file ? { file: { quality: file.quality, preHome: this.preHome(title, file, { at: file.grabbedAt }) } } : {}) }, profile);
       if (!wanted.wanted) return [];
       return [{ kind: 'movie' as const, id: title.id, tmdbId: title.tmdbId, title: title.title, ...(title.year ? { year: title.year } : {}), addedAt: title.addedAt, why: wanted.why, ...(file ? { quality: file.quality } : {}),
         paused: title.paused, ...(title.pausedReason ? { pausedReason: title.pausedReason } : {}),
@@ -1379,24 +1396,48 @@ export class Library {
   }
   // Every movie, for Admin › Manage › Movies. Below cutoff is the profile's rule on its file (paused or not).
   movieList(sourceOf: (title: LibraryTitle) => MovieSource) {
-    const names = new Map(this.store.profiles().map(p => [p.id, p.name])), today = new Date(this.now()).toISOString().slice(0, 10);
+    const profiles = this.store.profileMap(), fallback = builtInProfile('standard')!.profile, today = new Date(this.now()).toISOString().slice(0, 10);
     return this.store.allMovies().map(t => {
       const release = (['theatrical', 'digital', 'physical'] as const).map(kind => ({ kind, day: t.released[kind] })).filter((r): r is { kind: typeof r.kind; day: string } => !!r.day && r.day >= today)
         .sort((a, b) => a.day.localeCompare(b.day))[0];
-      const belowCutoff = !!t.fileQuality && movieWanted({ monitor: 'all', paused: false, inPlex: true, file: { quality: t.fileQuality } }, this.profile(t)).wanted;
+      const profile = profiles.get(t.profileId);
+      const belowCutoff = !!t.fileQuality && movieWanted({ monitor: 'all', paused: false, inPlex: true, file: { quality: t.fileQuality } }, profile?.value ?? fallback).wanted;
       return { id: t.id, tmdbId: t.tmdbId, title: t.title, ...(t.year ? { year: t.year } : {}), ...(t.fileQuality ? { quality: t.fileQuality } : {}),
-        ...(t.fileSize !== undefined ? { size: t.fileSize } : {}), profileId: t.profileId, profile: names.get(t.profileId) ?? 'Default', keep: t.keep, paused: t.paused,
+        ...(t.fileSize !== undefined ? { size: t.fileSize } : {}), profileId: t.profileId, profile: profile?.name ?? 'Default', keep: t.keep, paused: t.paused,
         monitored: t.monitor !== 'none', belowCutoff, ...(t.grab ? { grab: t.grab } : {}), addedAt: t.addedAt, source: sourceOf(t), ...(release ? { release } : {}) };
     });
   }
   // Every show, for Admin › Manage › Shows.
   showList(sourceOf: (title: LibraryTitle) => MovieSource): ShowRow[] {
-    const names = new Map(this.store.profiles().map(p => [p.id, p.name])), grabbing = this.store.grabbingTitles();
+    const profiles = this.store.profileMap(), fallback = builtInProfile('standard')!.profile, grabbing = this.store.grabbingTitles();
+    const allSeasons = this.store.allSeasons(), allEpisodes = this.store.allEpisodes(), allFiles = this.store.allEpisodeFiles();
+    const now = this.now(), today = new Date(now).toISOString().slice(0, 10);
     return this.store.allShows().map(t => {
-      const seasons = this.showDetail(t), { have, total, missing, cutoff, size, nextAir } = showCounts(seasons, this.now());
+      const state = this.buildShowState(t, allSeasons.get(t.id) ?? [], allEpisodes.get(t.id) ?? [], allFiles.get(t.id) ?? new Map());
+      const profileEntry = profiles.get(t.profileId), profile = profileEntry?.value ?? fallback;
+      const seasonMonitored = new Map(state.seasons.map(s => [s.season, s.monitored]));
+      let have = 0, total = 0, missing = 0, cutoff = 0, size = 0;
+      const sizes = new Set<number>();
+      let nextAir: { day: string; season: number; episode: number } | undefined;
+      for (const e of state.episodes) {
+        const sMonitored = seasonMonitored.get(e.season);
+        if (sMonitored === undefined) continue;
+        const aired = e.airAt !== undefined && e.airAt <= now, monitored = t.monitor !== 'none' && sMonitored && e.monitored;
+        const had = !!(e.file || e.inPlex);
+        if (had) have++;
+        if (e.file && !sizes.has(e.file.id)) { sizes.add(e.file.id); size += e.file.size; }
+        if (had || (aired && monitored)) total++;
+        const w = episodeWanted({ monitor: t.monitor, paused: false }, sMonitored, e, profile, now);
+        if (w.wanted) { if (w.why === 'missing') missing++; else if (w.why === 'cutoff') cutoff++; }
+        if (!aired && e.airDate && e.airDate >= today) {
+          if (!nextAir || e.airDate < nextAir.day || (e.airDate === nextAir.day && (e.season < nextAir.season || (e.season === nextAir.season && e.episode < nextAir.episode)))) {
+            nextAir = { day: e.airDate, season: e.season, episode: e.episode };
+          }
+        }
+      }
       return { id: t.id, tmdbId: t.tmdbId, ...(t.tvdbId ? { tvdbId: t.tvdbId } : {}), title: t.title, ...(t.year ? { year: t.year } : {}),
-        ...(t.released.status ? { status: t.released.status } : {}), seasons: seasons.length, have, total, missing, cutoff, size, profileId: t.profileId,
-        profile: names.get(t.profileId) ?? 'Default', keep: t.keep, paused: t.paused, monitored: t.monitor !== 'none', grabbing: grabbing.has(t.id),
+        ...(t.released.status ? { status: t.released.status } : {}), seasons: state.seasons.length, have, total, missing, cutoff, size, profileId: t.profileId,
+        profile: profileEntry?.name ?? 'Default', keep: t.keep, paused: t.paused, monitored: t.monitor !== 'none', grabbing: grabbing.has(t.id),
         ...(nextAir ? { nextAir } : {}), addedAt: t.addedAt, source: sourceOf(t) };
     });
   }
@@ -1404,10 +1445,16 @@ export class Library {
   // under way, and its own search's times; each season's pack search times.
   showDetail(title: LibraryTitle): ShowSeasonView[] {
     const state = this.showState(title), profile = this.profile(title), now = this.now(), busy = new Map<string, Grab['state']>();
-    for (const g of this.store.activeGrabs()) if (g.titleId === title.id) for (const [s, e] of g.episodes) busy.set(`${s}:${e}`, g.state);
-    const times = (scope: string) => { const r = this.store.search(title.id, scope); return r ? { nextAt: r.nextAt, ...(r.lastAt ? { lastAt: r.lastAt } : {}) } : {}; };
+    for (const g of this.store.activeGrabsFor(title.id)) for (const [s, e] of g.episodes) busy.set(`${s}:${e}`, g.state);
+    const searches = this.store.searchesFor(title.id);
+    const times = (scope: string) => { const r = searches.get(scope); return r ? { nextAt: r.nextAt, ...(r.lastAt ? { lastAt: r.lastAt } : {}) } : {}; };
+    const bySeason = new Map<number, typeof state.episodes>();
+    for (const e of state.episodes) {
+      const list = bySeason.get(e.season);
+      if (list) list.push(e); else bySeason.set(e.season, [e]);
+    }
     return state.seasons.map(season => {
-      const episodes: ShowEpisodeView[] = state.episodes.filter(e => e.season === season.season).map(e => {
+      const episodes: ShowEpisodeView[] = (bySeason.get(season.season) ?? []).map(e => {
         const w = episodeWanted({ monitor: title.monitor, paused: false }, season.monitored, e, profile, now), grab = busy.get(`${e.season}:${e.episode}`);
         return { episode: e.episode, ...(e.name ? { name: e.name } : {}), ...(e.airDate ? { airDate: e.airDate } : {}), aired: e.airAt !== undefined && e.airAt <= now,
           monitored: title.monitor !== 'none' && season.monitored && e.monitored, ...(e.file ? { file: { id: e.file.id, quality: e.file.quality, size: e.file.size } } : e.inPlex ? { plex: true } : {}),
@@ -1437,7 +1484,15 @@ export class Library {
   }
   states(): TitleState[] {
     const grabbing = this.store.grabbingTitles();
-    return this.store.allTitles().map(t => this.stateOf(t, grabbing));
+    const batch = {
+      profiles: this.store.profileMap(),
+      movieFiles: this.store.newestMovieFiles(),
+      seasons: this.store.allSeasons(),
+      episodes: this.store.allEpisodes(),
+      episodeFiles: this.store.allEpisodeFiles(),
+      grabbingEpisodes: this.store.allGrabbingEpisodes(),
+    };
+    return this.store.allTitles().map(t => this.stateOf(t, grabbing, batch));
   }
   // The calendar's titles: what the library follows (a show's season and episode too), and anything it has (a file, or
   // on Plex) whether followed or not. Movies are every one (the calendar picks the day); episodes airing from `from` to `to`.
@@ -1475,10 +1530,10 @@ export class Library {
   }
   private showProgress(title: LibraryTitle, seasons: readonly number[]): TitleProgress {
     if (!seasons.length) return {};
-    const files = this.store.episodeFiles(title.id), now = this.now();
+    const files = this.store.episodeFiles(title.id), searches = this.store.searchesFor(title.id), now = this.now();
     const missing = this.store.episodes(title.id).filter(e => seasons.includes(e.season) && !files.has(`${e.season}:${e.episode}`));
     let at: number | undefined, latestAired: EpisodeRelease | undefined, nextToAir: EpisodeRelease | undefined;
-    const searched = (scope: string) => { const last = this.store.search(title.id, scope)?.lastAt; if (last && (at === undefined || last > at)) at = last; };
+    const searched = (scope: string) => { const last = searches.get(scope)?.lastAt; if (last && (at === undefined || last > at)) at = last; };
     for (const season of new Set(missing.map(e => e.season))) searched(scopeName(season));
     for (const e of missing) {
       searched(scopeName(e.season, e.episode));
@@ -1491,26 +1546,47 @@ export class Library {
     const release = latestAired ?? nextToAir;
     return { ...(at ? { at } : {}), ...(release ? { release } : {}) };
   }
-  private stateOf(title: LibraryTitle, grabbing: ReadonlySet<number>): TitleState {
+  private stateOf(title: LibraryTitle, grabbing: ReadonlySet<number>, batch?: {
+    profiles: Map<number, { name: string; value: QualityProfile }>;
+    movieFiles: Map<number, LibraryFileRow & { grabbedAt?: number }>;
+    seasons: Map<number, SeasonRow[]>;
+    episodes: Map<number, EpisodeRow[]>;
+    episodeFiles: Map<number, Map<string, LibraryFileRow>>;
+    grabbingEpisodes: Map<number, EpisodeRef[]>;
+  }): TitleState {
     const base = { titleId: title.id, kind: title.kind, tmdbId: title.tmdbId, ...(title.tvdbId ? { tvdbId: title.tvdbId } : {}), monitored: title.monitor !== 'none',
       paused: title.paused, keep: title.keep, addedBy: title.addedBy, downloading: grabbing.has(title.id) };
+    const profile = batch ? (batch.profiles.get(title.profileId)?.value ?? builtInProfile('standard')!.profile) : this.profile(title);
     if (title.kind === 'movie') {
-      const file = this.store.files(title.id)[0];
-      return { ...base, have: file ? 'file' : this.deps.plex.has(title.tmdbId) ? 'plex' : 'none', wanted: this.wanted(title).wanted };
+      const file = batch ? batch.movieFiles.get(title.id) : this.store.files(title.id)[0];
+      const inPlex = this.deps.plex.has(title.tmdbId);
+      const wanted = movieWanted({ monitor: title.monitor, paused: title.paused, inPlex,
+        ...(file ? { file: { quality: file.quality, preHome: batch ? this.preHome(title, file, { at: (file as LibraryFileRow & { grabbedAt?: number }).grabbedAt }) : this.preHome(title, file) } } : {}) }, profile).wanted;
+      return { ...base, have: file ? 'file' : inPlex ? 'plex' : 'none', wanted };
     }
-    const state = this.showState(title), now = this.now(), plex = this.deps.plex.showSeasons?.(title.tmdbId, title.tvdbId), busy = this.store.grabbingEpisodes(title.id);
+    const state = batch
+      ? this.buildShowState(title, batch.seasons.get(title.id) ?? [], batch.episodes.get(title.id) ?? [], batch.episodeFiles.get(title.id) ?? new Map())
+      : this.showState(title);
+    const now = this.now(), plex = this.deps.plex.showSeasons?.(title.tmdbId, title.tvdbId);
+    const busy = batch ? (batch.grabbingEpisodes.get(title.id) ?? []) : this.store.grabbingEpisodes(title.id);
+    const bySeason = new Map<number, typeof state.episodes>();
+    for (const e of state.episodes) {
+      const list = bySeason.get(e.season);
+      if (list) list.push(e); else bySeason.set(e.season, [e]);
+    }
+    const busySeasons = new Set(busy.map(([s]) => s));
     const seasons = state.seasons.map(season => {
       let have = 0, total = 0;
-      for (const e of state.episodes) if (e.season === season.season) {
+      for (const e of bySeason.get(season.season) ?? []) {
         const had = haveOf(e) !== 'none';
         if (had) have++;
         if (had || (e.airAt !== undefined && e.airAt <= now && title.monitor !== 'none' && season.monitored && e.monitored)) total++;
       }
       return { season: season.season, monitored: title.monitor !== 'none' && season.monitored, have, total, plex: !!plex?.has(season.season),
-        downloading: busy.some(([s]) => s === season.season) };
+        downloading: busySeasons.has(season.season) };
     });
     const have = state.episodes.some(e => e.file) ? 'file' as const : state.episodes.some(e => e.inPlex) || seasons.some(s => s.plex) || (plex && !state.seasons.length && plex.size) ? 'plex' as const : 'none' as const;
-    return { ...base, have, wanted: base.monitored && !title.paused && this.scopesOf(title, state).length > 0, seasons };
+    return { ...base, have, wanted: base.monitored && !title.paused && showScopes(title, state.seasons, state.episodes, profile, now, busy).length > 0, seasons };
   }
 
   private movie(titleId: number) {

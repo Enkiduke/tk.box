@@ -3,8 +3,8 @@ import type { Db } from './database.js';
 import { requireThat } from '../errors.js';
 import { nextRun, scheduleEvery, type Schedule } from '../../../../packages/contracts/src/schedule.js';
 import { hamming, SIMILAR, type ProbeResult } from '../services/stream-probe.js';
-import { sportsDormant } from './sports-store.js';
-import { guideMissing, healthHidden } from './listing.js';
+import { NOW, sportsDormant } from './sports-store.js';
+import { DEFAULT_LISTING, guideMissing, healthHidden } from './listing.js';
 import { prepared } from './statements.js';
 
 // Channels are checked again on a schedule (at most hourly; null is manual only), or every intervalHours (0 is manual
@@ -59,7 +59,42 @@ export class HealthStore {
   }
   // When the source's next channel falls due on its schedule (Admin › Schedule); undefined while checks are manual only.
   nextDue(sourceId: string) { return (prepared(this.db, `SELECT MIN(COALESCE(h.due,0)) AS due ${joins} WHERE c.source_id=? AND ${eligible} AND COALESCE(p.interval_hours,24)>0`).get(sourceId) as { due: number | null }).due ?? undefined; }
-  dueSources(now = Date.now()) { return (prepared(this.db, `SELECT DISTINCT c.source_id AS id ${joins} WHERE ${eligible} AND ${isDue}`).all({ now }) as { id: string }[]).map(r => r.id); }
+  dueSources(now = Date.now()) {
+    // 1. Tracked channels already due: driven directly by iptv_channel_health_due (0 rows when idle).
+    const tracked = (prepared(this.db, `SELECT DISTINCT c.source_id AS id
+      FROM iptv_channel_health h JOIN iptv_channels c ON c.id=h.channel_id LEFT JOIN iptv_health_policies p ON p.source_id=c.source_id
+      WHERE h.due<=@now AND ${eligible} AND (h.priority=1 OR COALESCE(p.interval_hours,24)>0) AND ${listable}`)
+      .all({ now }) as { id: string }[]).map(r => r.id);
+    if (now < 0) return tracked;
+    const found = new Set(tracked);
+    // 2. Unchecked channels (no iptv_channel_health row yet) on sources with scheduled checks enabled.
+    // Check each source with targeted LIMIT 1 queries so dormant sports and guide-missing channels aren't scanned every tick.
+    const sources = prepared(this.db, `SELECT s.id, COALESCE(lp.require_guide,0) AS require_guide, COALESCE(lp.guide_hours,${DEFAULT_LISTING.guideHours}) AS guide_hours
+      FROM iptv_sources s LEFT JOIN iptv_health_policies p ON p.source_id=s.id LEFT JOIN iptv_listing_policies lp ON lp.source_id=s.id
+      WHERE s.kind='m3u' AND COALESCE(p.interval_hours,24)>0`).all() as { id: string; require_guide: number; guide_hours: number }[];
+    for (const s of sources) {
+      if (found.has(s.id)) continue;
+      const hasStatic = s.require_guide
+        ? prepared(this.db, `SELECT 1 FROM iptv_channels c WHERE c.source_id=? AND ${eligible} AND (c.listing='always' OR (c.event=0 AND c.guide_exempt=1))
+            AND NOT EXISTS(SELECT 1 FROM iptv_channel_health h WHERE h.channel_id=c.id) LIMIT 1`).get(s.id)
+        : prepared(this.db, `SELECT 1 FROM iptv_channels c WHERE c.source_id=? AND ${eligible} AND (c.event=0 OR c.listing='always')
+            AND NOT EXISTS(SELECT 1 FROM iptv_channel_health h WHERE h.channel_id=c.id) LIMIT 1`).get(s.id);
+      if (hasStatic) { found.add(s.id); continue; }
+      const hasEvent = prepared(this.db, `SELECT 1 FROM sports_windows w JOIN iptv_channels c ON c.id=w.channel_id
+        WHERE w.source_id=@source AND w.visible_from<=@now AND w.visible_until>@now AND ${eligible} AND c.listing='auto' AND c.event=1
+          AND NOT EXISTS(SELECT 1 FROM iptv_channel_health h WHERE h.channel_id=w.channel_id) LIMIT 1`).get({ source: s.id, now });
+      if (hasEvent) { found.add(s.id); continue; }
+      if (s.require_guide) {
+        const hasGuided = prepared(this.db, `SELECT 1 FROM iptv_channels c
+          WHERE c.source_id=@source AND ${eligible} AND c.listing='auto' AND c.event=0 AND c.guide_exempt=0
+            AND NOT EXISTS(SELECT 1 FROM iptv_channel_health h WHERE h.channel_id=c.id)
+            AND EXISTS(SELECT 1 FROM iptv_guide_coverage g WHERE g.channel_id=c.id AND g.end>${NOW} AND g.start<=${NOW}+@guideMs) LIMIT 1`)
+          .get({ source: s.id, guideMs: s.guide_hours * 3600000 });
+        if (hasGuided) found.add(s.id);
+      }
+    }
+    return [...found];
+  }
   // Requested checks first, then channels that have played (what viewers see), then the oldest results.
   due(sourceId: string, limit: number, skip: Set<string>, now = Date.now()) {
     return (prepared(this.db, `SELECT c.id ${joins} WHERE c.source_id=@source AND ${eligible} AND ${isDue} ORDER BY COALESCE(h.priority,0) DESC, h.last_online IS NOT NULL DESC, COALESCE(h.due,0), c.id LIMIT @limit`)
@@ -150,6 +185,9 @@ export class HealthStore {
       prepared(this.db, "UPDATE iptv_channel_health SET due=?,priority=1 WHERE reason='KNOWN_SLATE' AND channel_id IN (SELECT id FROM iptv_channels WHERE source_id=?)").run(now, sourceId);
       this.audit(actor, 'iptv_offline_slates_cleared', sourceId, now);
     })();
+  }
+  lastChecked(sourceId: string) {
+    return (prepared(this.db, 'SELECT MAX(h.checked_at) AS checked FROM iptv_channel_health h JOIN iptv_channels c ON c.id=h.channel_id WHERE c.source_id=?').get(sourceId) as { checked: number | null }).checked ?? undefined;
   }
   summary(sourceId: string, now = Date.now()) {
     const rows = prepared(this.db, `SELECT COALESCE(h.status,'unchecked') AS status,COUNT(*) AS n,SUM(CASE WHEN ${listable} THEN 1 ELSE 0 END) AS listable,SUM(CASE WHEN ${isDue} THEN 1 ELSE 0 END) AS due,SUM(CASE WHEN h.priority=1 AND h.due>@now THEN 1 ELSE 0 END) AS confirming ${joins} WHERE c.source_id=@source AND ${eligible} GROUP BY 1`).all({ source: sourceId, now }) as { status: HealthStatus; n: number; listable: number; due: number; confirming: number }[];

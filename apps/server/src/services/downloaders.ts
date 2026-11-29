@@ -132,42 +132,45 @@ export class Downloaders {
     } catch (e) { return this.failure(e); }
   }
 
+  private livePending?: Promise<{ clients: DownloaderLive[]; items: ClientItem[] }>;
+
   // Every tk.box download a downloader has (its categories only), as grab states: one downloader's, or every
   // connected one's. Empty for one that isn't connected.
   async status(name?: DownloaderName): Promise<DownloadStatus[]> {
-    const out: DownloadStatus[] = [];
+    const tasks: Promise<DownloadStatus[]>[] = [];
     if (!name || name === 'sabnzbd') {
       const sab = this.sabnzbd();
       if (sab) {
         const categories = Object.values(sab.settings.categories);
-        try {
-          const [queue, history] = await Promise.all([sab.client.queue(), sab.client.history()]);
-          out.push(...statuses(queue, history, categories));
-        } catch (e) { return this.failure(e); }
+        tasks.push(Promise.all([sab.client.queue(), sab.client.history()]).then(([queue, history]) => statuses(queue, history, categories)));
       }
     }
     if (!name || name === 'qbittorrent') {
       const qbit = this.qbittorrent();
       if (qbit) {
-        try { out.push(...torrentStatuses(await qbit.client.info(), Object.values(qbit.settings.categories))); } catch (e) { return this.failure(e); }
+        const categories = Object.values(qbit.settings.categories);
+        tasks.push(qbit.client.info().then(info => torrentStatuses(info, categories)));
       }
     }
-    return out;
+    try { return (await Promise.all(tasks)).flat(); } catch (e) { return this.failure(e); }
   }
 
   // Admin's live queue: everything each connected downloader has, any category, with its speeds and free space. One
   // that fails is listed with its error and no items; one that isn't connected isn't listed.
   async live(): Promise<{ clients: DownloaderLive[]; items: ClientItem[] }> {
+    if (this.livePending) return this.livePending;
     const sab = this.sabnzbd(), qbit = this.qbittorrent();
     const read = async (name: DownloaderName, run: () => Promise<{ summary: DownloaderLive; items: ClientItem[] }>) => {
       try { return await run(); } catch (e) { return { summary: { name, down: 0, up: 0, error: errorText(e) } as DownloaderLive, items: [] as ClientItem[] }; }
     };
-    const reads = await Promise.all([
+    const pending = Promise.all([
       ...(sab ? [read('sabnzbd', async () => { const [queue, history] = await Promise.all([sab.client.queue(), sab.client.history(100)]);
         return liveJobs(queue, history, Object.values(sab.settings.categories)); })] : []),
       ...(qbit ? [read('qbittorrent', async () => liveTorrents(await qbit.client.mainData(), Object.values(qbit.settings.categories)))] : []),
-    ]);
-    return { clients: reads.map(r => r.summary), items: reads.flatMap(r => r.items) };
+    ]).then(reads => ({ clients: reads.map(r => r.summary), items: reads.flatMap(r => r.items) }))
+      .finally(() => { if (this.livePending === pending) this.livePending = undefined; });
+    this.livePending = pending;
+    return pending;
   }
 
   // qBittorrent's connection and speed-limit mode, and a reannounce (docs/STALLS.md, "Making sure it's a dud").

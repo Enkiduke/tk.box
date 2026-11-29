@@ -22,8 +22,8 @@ export function readListingPolicy(db: Db, sourceId: string): ListingPolicy {
 }
 // "24/7" matches as a whole word, so "247" never matches inside "1247".
 export function alwaysOnMatch(patterns: string[]) {
-  const words = patterns.map(p => p.toLocaleLowerCase());
-  return (text: string) => { const t = ` ${text.toLocaleLowerCase()} `; return words.some(w => new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(t)); };
+  const regexes = patterns.map(p => new RegExp(`(^|[^\\p{L}\\p{N}])${p.toLocaleLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u'));
+  return (text: string) => { const t = ` ${text.toLocaleLowerCase()} `; return regexes.some(r => r.test(t)); };
 }
 
 const policy = (column: string, fallback: number) => `COALESCE((SELECT lp.${column} FROM iptv_listing_policies lp WHERE lp.source_id=c.source_id),${fallback})`;

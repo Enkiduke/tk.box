@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { createReadStream, watch, type FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -11,13 +11,14 @@ import { ProviderConnections, type ConnectionLease } from '../streaming/provider
 import type { IptvStore } from '../persistence/iptv-store.js';
 import { ffmpegEnv, protocols, type StreamGuard } from '../streaming/stream-guard.js';
 import { every, errorDetail, type Repeating } from '../lib/every.js';
+import { TtlCache } from '../lib/ttl-cache.js';
 
 export type LiveDelivery = 'remux' | 'transcode';
 export type LiveSource = { videoCodec?: string; audioCodec?: string; width?: number; height?: number };
 type Relay = {
   key: string; channelId: string; sourceId: string; url: string; allowPrivate: boolean; proxy?: string; dir: string; viewers: Set<string>; child?: ChildProcess; exited: boolean;
   encode: boolean; release: () => void; restarts: number; live: boolean; stopped: boolean; ready: Promise<void>; source?: LiveSource; stderr: string;
-  lease?: ConnectionLease; cancel: AbortController;
+  lease?: ConnectionLease; cancel: AbortController; playlistCache?: { mtimeMs: number; size: number; body: string };
 };
 // `watching` reports, every sweep, each channel with viewers and its viewers' latest request. (An idle viewer is ended by
 // the playback session registry, services/playback-sessions.ts, as is the per-viewer limit.)
@@ -27,6 +28,7 @@ const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 const probeSchema = z.object({ streams: z.array(z.object({ codec_type: z.string(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), pix_fmt: z.string().optional() })) });
 const segmentName = /^seg-\d{6}\.ts$/;
 const browserVideo = new Set(['yuv420p', 'yuvj420p']);
+const PROBE_TTL_MS = 6 * 3600000;
 const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
 
 // Live IPTV delivery. One FFmpeg relay per channel is shared by every viewer of
@@ -41,6 +43,8 @@ export class LiveTv {
   onViewerEnded?: (id: string) => void;
   private relays = new Map<string, Relay>();
   private viewers = new Map<string, Viewer>();
+  // Remember probed codecs per channel URL so known non-H.264/non-8-bit channels start directly in transcode mode.
+  private probed = new TtlCache<{ url: string; encode: boolean; source: LiveSource }>(500);
   private root: string;
   private timer: Repeating;
   observer: LiveObserver = {};
@@ -87,11 +91,17 @@ export class LiveTv {
     // An administrator disabling or removing a channel ends its delivery.
     if (!relay || !this.store.isVisible(viewer.channelId)) { this.stop(id, hash); throw new AppError('CHANNEL_NOT_FOUND', 'Channel is no longer available.', 404); }
     viewer.seen = Date.now();
+    const path = join(relay.dir, 'index.m3u8');
+    let info: { mtimeMs: number; size: number };
+    try { info = await stat(path); } catch { throw new AppError('LIVE_UNAVAILABLE', 'The channel stream is restarting.', 503, true); }
+    if (relay.playlistCache && relay.playlistCache.mtimeMs === info.mtimeMs && relay.playlistCache.size === info.size) return relay.playlistCache.body;
     let text: string;
-    try { text = await readFile(join(relay.dir, 'index.m3u8'), 'utf8'); } catch { throw new AppError('LIVE_UNAVAILABLE', 'The channel stream is restarting.', 503, true); }
+    try { text = await readFile(path, 'utf8'); } catch { throw new AppError('LIVE_UNAVAILABLE', 'The channel stream is restarting.', 503, true); }
     requireThat(text.startsWith('#EXTM3U'), 'LIVE_UNAVAILABLE', 'The channel stream is restarting.', 503);
     // Only FFmpeg's own segment names are served; nothing else in the playlist can point elsewhere.
-    return text.split(/\r?\n/).filter(line => !line || line.startsWith('#') || segmentName.test(line.trim())).join('\n');
+    const body = text.split(/\r?\n/).filter(line => !line || line.startsWith('#') || segmentName.test(line.trim())).join('\n');
+    relay.playlistCache = { mtimeMs: info.mtimeMs, size: info.size, body };
+    return body;
   }
   async segment(id: string, hash: string, name: string) {
     requireThat(segmentName.test(name), 'INVALID_MEDIA', 'Unsupported stream path.', 400);
@@ -131,15 +141,27 @@ export class LiveTv {
     if (relay.stopped) { relay.lease.release(); throw new AppError('MEDIA_CANCELLED', 'Live session was stopped.', 409); }
     await mkdir(relay.dir, { recursive: true, mode: 0o700 });
     relay.proxy = relay.allowPrivate ? undefined : await this.guard?.url();
+    const cached = this.probed.get(relay.channelId);
+    if (cached && cached.url === relay.url && cached.encode && cached.source.videoCodec) {
+      assertVideoEncode({ codec: cached.source.videoCodec, width: cached.source.width, height: cached.source.height, container: 'mpegts' });
+      relay.release = this.budget.reserve(`live:${relay.key}`); relay.encode = true;
+      relay.source = cached.source;
+      try { await this.tune(relay); } catch (error) { this.probed.delete(relay.channelId); throw error; }
+      relay.live = true;
+      return;
+    }
     await this.tune(relay);
     const source = await this.probe(relay), video = source.videoCodec;
-    relay.source = { videoCodec: video, audioCodec: source.audioCodec, width: source.width, height: source.height };
-    if (video && !(video === 'h264' && browserVideo.has(source.pixFmt ?? 'yuv420p'))) {
+    const info: LiveSource = { videoCodec: video, audioCodec: source.audioCodec, width: source.width, height: source.height };
+    relay.source = info;
+    const needsEncode = !!(video && !(video === 'h264' && browserVideo.has(source.pixFmt ?? 'yuv420p')));
+    this.probed.set(relay.channelId, { url: relay.url, encode: needsEncode, source: info }, PROBE_TTL_MS);
+    if (needsEncode) {
       // Same admission rules as VOD: verified 1080p-or-lower sources only, one shared encoder permit.
       assertVideoEncode({ codec: video, width: source.width, height: source.height, container: 'mpegts' });
       relay.release = this.budget.reserve(`live:${relay.key}`); relay.encode = true;
       await this.kill(relay); await rm(relay.dir, { recursive: true, force: true, maxRetries: 5 }); await mkdir(relay.dir, { recursive: true, mode: 0o700 });
-      relay.stderr = ''; this.spawn(relay, false); await this.waitReady(relay);
+      relay.stderr = ''; relay.playlistCache = undefined; this.spawn(relay, false); await this.waitReady(relay);
     }
     relay.live = true;
   }
@@ -154,7 +176,7 @@ export class LiveTv {
       this.log('live tune retry', { channelId: relay.channelId, attempt });
       await sleep(this.tuneRetryMs);
       if (relay.stopped) throw new AppError('MEDIA_CANCELLED', 'Live session was stopped.', 409);
-      relay.stderr = ''; await rm(relay.dir, { recursive: true, force: true, maxRetries: 5 }); await mkdir(relay.dir, { recursive: true, mode: 0o700 });
+      relay.stderr = ''; relay.playlistCache = undefined; await rm(relay.dir, { recursive: true, force: true, maxRetries: 5 }); await mkdir(relay.dir, { recursive: true, mode: 0o700 });
     }
   }
   private args(relay: Relay, append: boolean) {
@@ -191,16 +213,40 @@ export class LiveTv {
   }
   private async waitReady(relay: Relay) {
     const deadline = Date.now() + this.options.readyMs;
-    while (Date.now() < deadline) {
-      if (relay.stopped) throw new AppError('MEDIA_CANCELLED', 'Live session was stopped.', 409);
-      try { if (/#EXTINF/.test(await readFile(join(relay.dir, 'index.m3u8'), 'utf8'))) return; } catch { /* not written yet */ }
-      if (relay.exited) {
-        this.log('live tune failed', { channelId: relay.channelId, detail: this.redact(relay) });
-        throw new AppError('LIVE_TUNE_FAILED', 'The channel could not be tuned. The provider may be offline, limit connections, or use an unsupported format.', 502, true);
+    const indexPath = join(relay.dir, 'index.m3u8');
+    let wake: (() => void) | undefined;
+    const notify = () => { const fn = wake; wake = undefined; fn?.(); };
+    let watcher: FSWatcher | undefined;
+    try {
+      watcher = watch(relay.dir, (_event, filename) => { if (!filename || filename === 'index.m3u8') notify(); });
+      watcher.on('error', () => {});
+    } catch { /* fall back to short polling if directory watching is unsupported */ }
+    const child = relay.child;
+    child?.on('close', notify);
+    child?.on('error', notify);
+    relay.cancel.signal.addEventListener('abort', notify, { once: true });
+    try {
+      while (true) {
+        if (relay.stopped) throw new AppError('MEDIA_CANCELLED', 'Live session was stopped.', 409);
+        try { if (/#EXTINF/.test(await readFile(indexPath, 'utf8'))) return; } catch { /* not written yet */ }
+        if (relay.exited) {
+          this.log('live tune failed', { channelId: relay.channelId, detail: this.redact(relay) });
+          throw new AppError('LIVE_TUNE_FAILED', 'The channel could not be tuned. The provider may be offline, limit connections, or use an unsupported format.', 502, true);
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => { wake = undefined; resolve(); }, Math.min(250, remaining));
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
       }
-      await sleep(250);
+      throw new AppError('LIVE_TUNE_TIMEOUT', 'The channel did not start in time. Please try again.', 504, true);
+    } finally {
+      watcher?.close();
+      child?.off('close', notify);
+      child?.off('error', notify);
+      relay.cancel.signal.removeEventListener('abort', notify);
     }
-    throw new AppError('LIVE_TUNE_TIMEOUT', 'The channel did not start in time. Please try again.', 504, true);
   }
   private async probe(relay: Relay) {
     const text = await readFile(join(relay.dir, 'index.m3u8'), 'utf8'), first = text.split(/\r?\n/).find(l => segmentName.test(l.trim()))?.trim();

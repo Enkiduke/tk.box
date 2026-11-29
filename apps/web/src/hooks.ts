@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {api,ApiClientError} from './api.js';
 
 // Small stale-while-revalidate cache for GET responses. Revisiting a page renders
@@ -21,10 +21,16 @@ function scheduleSave() {
   if(saveTimer)return;
   saveTimer=setTimeout(()=>{
     saveTimer=undefined;if(!cache.has('/me'))return;
-    // Newest first, until the size budget is spent.
-    const entries:[string,unknown,number][]=[];let size=0;
-    for(const [path,{data,time}] of [...cache].reverse()){if(!persisted(path))continue;const length=JSON.stringify(data).length+path.length;if(size+length>STORE_MAX_CHARS)continue;size+=length;entries.push([path,data,time||storedAt.get(path)||Date.now()]);}
-    try{localStorage.setItem(STORE_KEY,JSON.stringify(entries.reverse()));}catch{/* full or unavailable */}
+    // Newest first, until the size budget is spent; serialize each entry once.
+    const serialized:string[]=[];let size=2;
+    for(const [path,{data,time}] of [...cache].reverse()){
+      if(!persisted(path))continue;
+      const item=JSON.stringify([path,data,time||storedAt.get(path)||Date.now()]);
+      const add=item.length+(serialized.length?1:0);
+      if(size+add>STORE_MAX_CHARS)continue;
+      size+=add;serialized.push(item);
+    }
+    try{localStorage.setItem(STORE_KEY,`[${serialized.reverse().join(',')}]`);}catch{/* full or unavailable */}
   },1000);
 }
 try {
@@ -87,14 +93,18 @@ export function useApi<T>(path:string|undefined) {
 }
 // Several cached GETs at once (for rows that merge every library). Failed paths yield undefined.
 export function useApiAll<T>(paths:string[]) {
-  const key=paths.join('\n'),read=()=>paths.map(p=>cache.get(p)?.data as T|undefined);
-  const [state,setState]=useState<{key:string;data:(T|undefined)[];loading:boolean;error?:unknown}>(()=>({key,data:read(),loading:paths.some(p=>!cache.has(p))})),[version,setVersion]=useState(0);
+  const key=paths.join('\n'),local=useRef(new Map<string,T>()),lastVersion=useRef(0);
+  const read=()=>paths.map(p=>(cache.get(p)?.data as T|undefined)??local.current.get(p));
+  const [state,setState]=useState<{key:string;data:(T|undefined)[];loading:boolean;error?:unknown}>(()=>({key,data:read(),loading:paths.some(p=>!cache.has(p)&&!local.current.has(p))})),[version,setVersion]=useState(0);
   useInvalidation(paths,()=>setVersion(v=>v+1),key);
   useEffect(()=>{
-    const stale=paths.filter(p=>{const hit=cache.get(p);return !hit||Date.now()-hit.time>=freshFor(p);});
-    if(!stale.length){setState({key,data:read(),loading:false});return;}
-    let live=true;setState(previous=>({key,data:previous.key===key?paths.map((p,i)=>cache.get(p)?.data as T|undefined??previous.data[i]):read(),loading:true}));
-    void Promise.allSettled(paths.map(p=>fetchCached<T>(p))).then(results=>{if(live)setState({key,data:results.map(r=>r.status==='fulfilled'?r.value:undefined),loading:false,error:results.find(r=>r.status==='rejected')?.reason});});
+    if(lastVersion.current!==version){lastVersion.current=version;local.current.clear();}
+    else{const active=new Set(paths);for(const p of [...local.current.keys()])if(!active.has(p))local.current.delete(p);}
+    const freshValue=(p:string)=>{const hit=cache.get(p);if(hit&&Date.now()-hit.time<freshFor(p))return {ok:true as const,value:hit.data as T};if(privateHistory(p)&&local.current.has(p))return {ok:true as const,value:local.current.get(p)!};return {ok:false as const};};
+    const checks=paths.map(freshValue);
+    if(checks.every(c=>c.ok)){setState({key,data:checks.map(c=>c.ok?c.value:undefined),loading:false});return;}
+    let live=true;setState(previous=>({key,data:previous.key===key?paths.map((p,i)=>(cache.get(p)?.data as T|undefined)??local.current.get(p)??previous.data[i]):read(),loading:true}));
+    void Promise.allSettled(paths.map((p,i)=>checks[i]!.ok?Promise.resolve(checks[i]!.value):fetchCached<T>(p).then(data=>{if(privateHistory(p))local.current.set(p,data);return data;}))).then(results=>{if(live)setState({key,data:results.map(r=>r.status==='fulfilled'?r.value:undefined),loading:false,error:results.find(r=>r.status==='rejected')?.reason});});
     return()=>{live=false;};
   },[key,version]);
   return {...(state.key===key?state:{key,data:read(),loading:true}),retry:()=>setVersion(v=>v+1)};
@@ -115,7 +125,7 @@ export function useInfinitePages<T extends {hasMore:boolean}>(path:(offset:numbe
 export function useRoute() {
   const [hash,setHash]=useState(()=>window.location.hash.slice(1)||'home');
   useEffect(()=>{const changed=()=>setHash(window.location.hash.slice(1)||'home');window.addEventListener('hashchange',changed);return()=>window.removeEventListener('hashchange',changed);},[]);
-  const [page,query='']=hash.split('?');return {page:page??'home',params:new URLSearchParams(query)};
+  return useMemo(()=>{const [page,query='']=hash.split('?');return {page:page??'home',params:new URLSearchParams(query)};},[hash]);
 }
 export function link(page:string,params:Record<string,string|number|undefined>={}) {const query=new URLSearchParams();for(const [key,value] of Object.entries(params))if(value!==undefined&&value!=='')query.set(key,String(value));return `#${page}${query.size?'?'+query:''}`;}
 // Updates the hash without adding a history entry (live search, filters while typing).
@@ -142,5 +152,6 @@ export function useNearViewport<E extends Element>(margin='600px') {
   return [ref,near] as const;
 }
 export const duration=(ms:number|undefined)=>ms===undefined?'':`${Math.floor(ms/3600000)?Math.floor(ms/3600000)+'h ':''}${Math.max(1,Math.floor(ms/60000)%60)}m`;
-export const clock=(ms:number)=>new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(ms);
+const clockFormat=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
+export const clock=(ms:number)=>clockFormat.format(ms);
 export const timecode=(seconds:number)=>{if(!Number.isFinite(seconds)||seconds<0)return '0:00';const s=Math.floor(seconds),h=Math.floor(s/3600),m=Math.floor(s/60)%60,r=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${r}`:`${m}:${r}`;};

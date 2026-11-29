@@ -228,4 +228,11 @@ export const libraryMigrations: Migration[] = [
   // the series' season, only when they differ.
   { name: 'show-matches', up: `CREATE TABLE show_matches(tmdb_id INTEGER PRIMARY KEY, tvdb_id INTEGER NOT NULL,
     series_title TEXT NOT NULL, series_year INTEGER, seasons TEXT, at INTEGER NOT NULL, by TEXT NOT NULL);` },
+  { name: 'library-query-indexes', up: `
+    CREATE INDEX IF NOT EXISTS library_files_title_imported ON library_files(title_id, imported_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS grabs_title_id ON grabs(title_id, id DESC);
+    CREATE INDEX IF NOT EXISTS library_file_episodes_file ON library_file_episodes(file_id);
+    CREATE INDEX IF NOT EXISTS blocklist_title ON blocklist(title_id, at);
+    CREATE INDEX IF NOT EXISTS blocklist_skipped_until ON blocklist(until) WHERE kind = 'skipped';
+    CREATE INDEX IF NOT EXISTS library_episodes_air_date ON library_episodes(air_date) WHERE air_date IS NOT NULL;` },
 ];

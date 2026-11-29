@@ -139,6 +139,15 @@ CARD_FIELDS += CARD_LOGO_FIELDS + CARD_LOGO_SHADOW_FIELDS + CARD_TEXT_FIELDS + (
 IMAGE_SUFFIXES = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif", "TIFF": ".tiff", "BMP": ".bmp"}
 
 
+def file_stamp(path):
+    """(path, size, modification time) of a file, or (path, None, None) if it can't be read."""
+    try:
+        stat = Path(path).stat()
+        return str(path), stat.st_size, stat.st_mtime_ns
+    except OSError:
+        return str(path), None, None
+
+
 class Digests:
     """SHA-256 of files, remembered between runs (run() loads and saves .cache/digests.json), so an unchanged nightly
     run reads no artwork. A file is hashed again when its size, modification time or change time differs; Linux sets
@@ -147,14 +156,20 @@ class Digests:
 
     def __init__(self):
         self.path, self.entries, self.used, self.lock = None, {}, set(), threading.Lock()
+        self.loaded_stamp, self.dirty = None, False
 
     def load(self, path):
+        stamp = file_stamp(path)
+        with self.lock:
+            if self.path == path and self.loaded_stamp == stamp:
+                self.used = set()
+                return
         try:
             entries = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             entries = {}
         with self.lock:
-            self.path, self.used = path, set()
+            self.path, self.used, self.loaded_stamp, self.dirty = path, set(), stamp, False
             self.entries = {key: value for key, value in entries.items()
                             if isinstance(value, list) and len(value) == 4} if isinstance(entries, dict) else {}
 
@@ -169,6 +184,7 @@ class Digests:
         digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
         with self.lock:
             self.entries[key] = stamp + [digest]
+            self.dirty = True
         return digest
 
     def save(self, prune=False):
@@ -177,8 +193,15 @@ class Digests:
             if self.path is None:
                 return
             if prune:
-                self.entries = {key: value for key, value in self.entries.items() if key in self.used}
+                kept = {key: value for key, value in self.entries.items() if key in self.used}
+                if len(kept) != len(self.entries):
+                    self.entries = kept
+                    self.dirty = True
+            if not self.dirty:
+                return
             atomic_write(self.path, json.dumps(self.entries, separators=(",", ":")).encode())
+            self.loaded_stamp = file_stamp(self.path)
+            self.dirty = False
 
 
 DIGESTS = Digests()
@@ -1174,14 +1197,18 @@ def badge_gradient(height, edges):
 
 
 @lru_cache(maxsize=256)
-def badge_image(path, scale):
-    """Load a badge drawn for a 1000px poster; prefer its @2x art on large canvases."""
-    retina = path.parent / "@2x" / f"{path.stem}@2x{path.suffix}"
-    source, factor = (retina, scale / 2) if scale > 1.5 and retina.is_file() else (path, scale)
+def _badge_image_cached(source, stamp, factor):
     with Image.open(source) as image:
         image = image.convert("RGBA")
     size = (max(1, round(image.width * factor)), max(1, round(image.height * factor)))
     return image if image.size == size else image.resize(size, Image.Resampling.LANCZOS)
+
+
+def badge_image(path, scale):
+    """Load a badge drawn for a 1000px poster; prefer its @2x art on large canvases."""
+    retina = path.parent / "@2x" / f"{path.stem}@2x{path.suffix}"
+    source, factor = (retina, scale / 2) if scale > 1.5 and retina.is_file() else (path, scale)
+    return _badge_image_cached(source, file_stamp(source), factor)
 
 
 @lru_cache(maxsize=32)
@@ -1195,12 +1222,16 @@ def score_box(color, scale):
     return box
 
 
-@lru_cache(maxsize=8)
-def badge_font(path, size):
+@lru_cache(maxsize=32)
+def _badge_font_cached(path, stamp, size):
     try:
         return ImageFont.truetype(str(path), size)
     except OSError:
         raise ValueError(f"Cannot open font file {path}") from None
+
+
+def badge_font(path, size):
+    return _badge_font_cached(path, file_stamp(path), size)
 
 
 def badge_label(layer, scale):
@@ -2693,15 +2724,6 @@ def check_run_options(*, refresh, changed_only, rating_key, force, with_seasons,
 KEPT_RENDERERS, KEPT_LOCK, KEPT_COUNT = OrderedDict(), threading.Lock(), 4
 
 
-def file_stamp(path):
-    """(path, size, modification time) of a file, or (path, None, None) if it can't be read."""
-    try:
-        stat = path.stat()
-        return str(path), stat.st_size, stat.st_mtime_ns
-    except OSError:
-        return str(path), None, None
-
-
 def kept_renderer(kind, style, base):
     """A Renderer or CardRenderer for `style`, kept for the next runs in this process (a --batch process runs one job per
     title): making one costs 0.07-0.2 s (its masks, grain or gradient, and fonts). The last KEPT_COUNT are kept, keyed by
@@ -2721,10 +2743,9 @@ def kept_renderer(kind, style, base):
 
 
 def forget_files():
-    """Drop what this process remembers of files that can change between jobs (badge art and fonts, read through
-    lru_cache by path), so the next --batch job reads them again as a new process would."""
-    badge_image.cache_clear()
-    badge_font.cache_clear()
+    """Drop cached badge art and fonts (now also auto-invalidated via file_stamp)."""
+    _badge_image_cached.cache_clear()
+    _badge_font_cached.cache_clear()
 
 
 class Batch:
@@ -2999,81 +3020,84 @@ def run(config_path, *, refresh=False, changed_only=False, rating_key=None, forc
     http = HTTP(local_path(option(config, "cache_dir"), base))
     artwork = Artwork(http, config, base)
     begun = time.perf_counter()
-    with http.times.title(total=False) as setup:  # Finding the titles: Plex's listings, and the run's own checks
-        if not targeted:  # The nightly run tidies up; hooks and web pushes stay quick
-            prune_cache(http.cache)
-        DIGESTS.load(http.cache / "digests.json")
-        upload = bool(artwork.plex.settings.get("upload"))
-        if refresh and not upload:
-            raise ValueError("--refresh uploads to Plex, so plex.upload must be true")
-        if upload:
-            artwork.plex.require("Uploading to Plex")
-        if (added or with_episodes) and artwork.plex.configured:
-            rating_key, season, episode = artwork.plex.added_target(rating_key)  # A season's or episode's own key works too
-        if targeted:
-            selected = select_item(artwork, config, rating_key)
-            if added and selected[0]["type"] == "tv":
-                with_seasons = with_episodes = True  # Narrowed to what's missing once output paths are known
-                if not selected[0].get("rating_key"):
-                    raise ValueError("--added requires the show's Plex rating_key")
-            for flag, wanted in (("--with-seasons", with_seasons), ("--with-episodes", with_episodes)):
-                if wanted and selected[0]["type"] != "tv":
-                    raise ValueError(f"{flag} requires a show")
-                if wanted and not selected[0].get("rating_key"):
-                    raise ValueError(f"{flag} requires the show's Plex rating_key")
-            items = prepare_items(artwork, config, selected=selected, include_seasons=with_seasons, include_episodes=with_episodes)
-            if not added and season is not None:
-                # --with-episodes and a season's or episode's own key: only that season (its poster and cards), or that one card
-                items = [item for item in items if item.get("season") == season and (episode is None or item.get("episode") == episode)]
-                if not items:
-                    raise ValueError("Plex has no such season or episode for this show")
-        else:
-            items = prepare_items(artwork, config)
-        if not items:
-            raise ValueError("No items selected; configure plex.libraries or items")
-        source_root = local_path(option(config, "assets_dir"), base)
-        sources = ArtworkFiles(source_root, full=not targeted)
-        input_items = items + config.get("items", []) + list(config.get("overrides", {}).values())
-        inputs = {local_path(item[field], base) for item in input_items if isinstance(item, dict) for field in ("poster", "logo")
-                  if item.get(field) and not is_url(item[field])}
-        batch = Batch(artwork, sources, config, base, inputs, force=force,
-                      changed_only=changed_only, refresh=refresh, upload=upload, added=added)
-        for item in items:  # A collection Plex made again (after a reset) carries on in its old folder instead of starting a second one
-            if item["type"] == "collection":
-                try:
-                    adopted = sources.adopt(item, artwork.plex.gone)
-                except RuntimeError as error:  # Plex wouldn't say whether the old one is gone, so nothing is taken over
-                    print(f"WARN {item.get('title', '?')}: looking for its earlier folder: {error}", file=sys.stderr, flush=True)
-                    break
-                if adopted:
-                    print(f"COLLECTION {item['title']}: made again in Plex, so it continues in {adopted.name}", flush=True)
-        for item in items:
-            batch.destination(item, sources.folder(item, planned=True))
-        if added and items[0]["type"] == "tv":
-            # A show whose poster isn't in Plex yet (none made, or never sent): build all of it. Known show: only the
-            # requested season/episode, and only the pieces Plex doesn't have yet.
-            show = next(item for item in items if item.get("season") is None)
-            if season is not None and show["output_path"].exists() and batch.delivered(show):
-                # A lone episode also covers its season poster, which is skipped if it's already in Plex. The show's
-                # poster comes too when it carries a status banner, which a new episode can change ("Season 4 started"):
-                # made again only if the banner did.
-                banner = "status_banner" in batch.styles[show["layout_key"]].badges
-                if banner:
-                    show["_banner_check"] = True
-                items = [item for item in items if (banner and item is show) or item.get("season") == season and (
-                    episode is None or item.get("episode") in (None, episode))]
+    try:
+        with http.times.title(total=False) as setup:  # Finding the titles: Plex's listings, and the run's own checks
+            if not targeted:  # The nightly run tidies up; hooks and web pushes stay quick
+                prune_cache(http.cache)
+            DIGESTS.load(http.cache / "digests.json")
+            upload = bool(artwork.plex.settings.get("upload"))
+            if refresh and not upload:
+                raise ValueError("--refresh uploads to Plex, so plex.upload must be true")
+            if upload:
+                artwork.plex.require("Uploading to Plex")
+            if (added or with_episodes) and artwork.plex.configured:
+                rating_key, season, episode = artwork.plex.added_target(rating_key)  # A season's or episode's own key works too
+            if targeted:
+                selected = select_item(artwork, config, rating_key)
+                if added and selected[0]["type"] == "tv":
+                    with_seasons = with_episodes = True  # Narrowed to what's missing once output paths are known
+                    if not selected[0].get("rating_key"):
+                        raise ValueError("--added requires the show's Plex rating_key")
+                for flag, wanted in (("--with-seasons", with_seasons), ("--with-episodes", with_episodes)):
+                    if wanted and selected[0]["type"] != "tv":
+                        raise ValueError(f"{flag} requires a show")
+                    if wanted and not selected[0].get("rating_key"):
+                        raise ValueError(f"{flag} requires the show's Plex rating_key")
+                items = prepare_items(artwork, config, selected=selected, include_seasons=with_seasons, include_episodes=with_episodes)
+                if not added and season is not None:
+                    # --with-episodes and a season's or episode's own key: only that season (its poster and cards), or that one card
+                    items = [item for item in items if item.get("season") == season and (episode is None or item.get("episode") == episode)]
+                    if not items:
+                        raise ValueError("Plex has no such season or episode for this show")
+            else:
+                items = prepare_items(artwork, config)
             if not items:
-                raise ValueError("--added matched nothing; is the season/episode in Plex yet?")
-        if upload:
-            batch.server = plex_server_id(artwork.plex, http.cache)
-    ready = time.perf_counter()
-    failures, skips = batch.run(items)
-    DIGESTS.save(prune=not targeted)
-    finished = time.perf_counter()
-    print(f"Finished {len(items)} items in {finished - started:.2f}s; {failures} failed, {skips} missing artwork.")
-    print(f"TIMES: {loaded}setup {ready - begun:.2f}s ({Timings.describe(setup)}), {len(items)} titles {finished - ready:.2f}s "
-          f"on {option(config, 'workers')} workers ({Timings.describe(http.times.totals)})", flush=True)
-    return 1 if failures or skips else 0
+                raise ValueError("No items selected; configure plex.libraries or items")
+            source_root = local_path(option(config, "assets_dir"), base)
+            sources = ArtworkFiles(source_root, full=not targeted)
+            input_items = items + config.get("items", []) + list(config.get("overrides", {}).values())
+            inputs = {local_path(item[field], base) for item in input_items if isinstance(item, dict) for field in ("poster", "logo")
+                      if item.get(field) and not is_url(item[field])}
+            batch = Batch(artwork, sources, config, base, inputs, force=force,
+                          changed_only=changed_only, refresh=refresh, upload=upload, added=added)
+            for item in items:  # A collection Plex made again (after a reset) carries on in its old folder instead of starting a second one
+                if item["type"] == "collection":
+                    try:
+                        adopted = sources.adopt(item, artwork.plex.gone)
+                    except RuntimeError as error:  # Plex wouldn't say whether the old one is gone, so nothing is taken over
+                        print(f"WARN {item.get('title', '?')}: looking for its earlier folder: {error}", file=sys.stderr, flush=True)
+                        break
+                    if adopted:
+                        print(f"COLLECTION {item['title']}: made again in Plex, so it continues in {adopted.name}", flush=True)
+            for item in items:
+                batch.destination(item, sources.folder(item, planned=True))
+            if added and items[0]["type"] == "tv":
+                # A show whose poster isn't in Plex yet (none made, or never sent): build all of it. Known show: only the
+                # requested season/episode, and only the pieces Plex doesn't have yet.
+                show = next(item for item in items if item.get("season") is None)
+                if season is not None and show["output_path"].exists() and batch.delivered(show):
+                    # A lone episode also covers its season poster, which is skipped if it's already in Plex. The show's
+                    # poster comes too when it carries a status banner, which a new episode can change ("Season 4 started"):
+                    # made again only if the banner did.
+                    banner = "status_banner" in batch.styles[show["layout_key"]].badges
+                    if banner:
+                        show["_banner_check"] = True
+                    items = [item for item in items if (banner and item is show) or item.get("season") == season and (
+                        episode is None or item.get("episode") in (None, episode))]
+                if not items:
+                    raise ValueError("--added matched nothing; is the season/episode in Plex yet?")
+            if upload:
+                batch.server = plex_server_id(artwork.plex, http.cache)
+        ready = time.perf_counter()
+        failures, skips = batch.run(items)
+        DIGESTS.save(prune=not targeted)
+        finished = time.perf_counter()
+        print(f"Finished {len(items)} items in {finished - started:.2f}s; {failures} failed, {skips} missing artwork.")
+        print(f"TIMES: {loaded}setup {ready - begun:.2f}s ({Timings.describe(setup)}), {len(items)} titles {finished - ready:.2f}s "
+              f"on {option(config, 'workers')} workers ({Timings.describe(http.times.totals)})", flush=True)
+        return 1 if failures or skips else 0
+    finally:
+        artwork.close()
 
 
 # Image helpers for picking and cropping artwork in tk.box's Admin console (asset folders, downloads, uploads).
@@ -4066,7 +4090,6 @@ def serve_batch(config_path):
             code = 2
             print("ERROR: --worker and --batch can't be run as a batch job", flush=True)
         else:
-            forget_files()
             try:
                 code = main([str(config_path), *args])
             except SystemExit as stop:  # argparse's own errors (it has printed why)

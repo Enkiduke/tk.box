@@ -321,13 +321,12 @@ export class Indexers {
   // TV categories. IPTorrents' search page: q=+(Title S02E05), or q=+(Title S02) for a season.
   async search(query: TitleQuery, signal?: AbortSignal, options: SearchOptions = {}): Promise<SearchResult> {
     if (!options.manual) requireLive('Searching indexers');
-    const releases: Release[] = [], indexers: IndexerReport[] = [];
-    for (const row of this.enabledRows(options.protocols)) {
-      const settings = this.settingsOf(row), report: IndexerReport = { indexer: row.name, searched: [] };
-      indexers.push(report);
+    const rows = this.enabledRows(options.protocols);
+    const results = await Promise.all(rows.map(async row => {
+      const settings = this.settingsOf(row), report: IndexerReport = { indexer: row.name, searched: [] }, found: Release[] = [];
       if (query.kind === 'show') {
-        for (const item of await this.searchShow(row, settings, query, report, signal)) releases.push(item);
-        continue;
+        for (const item of await this.searchShow(row, settings, query, report, signal)) found.push(item);
+        return { report, found };
       }
       if (row.name === 'iptorrents') {
         const client = this.ipt(row), cats = settings.categories.movies.filter(c => c !== 2045 || query.uhd);
@@ -336,8 +335,8 @@ export class Indexers {
           () => client.search({ categories: cats, ...input, freeleechOnly: settings.freeleechOnly }, signal, this.now()), signal);
         let items = imdbId ? await page({ imdbId }) : undefined;
         if (items?.length === 0 || (!imdbId && !report.error)) items = await page({ term: [query.title, query.year].filter(Boolean).join(' ') });
-        for (const item of items ?? []) releases.push(this.torrentRelease(item));
-        continue;
+        for (const item of items ?? []) found.push(this.torrentRelease(item));
+        return { report, found };
       }
       const cat = [...new Set([...settings.categories.movies, ...(query.uhd ? [2045] : [])])].join(',');
       const imdb = imdbNumber(query.imdbId);
@@ -347,9 +346,10 @@ export class Indexers {
         const q = [query.title, query.year].filter(Boolean).join(' ');
         items = await this.call(row, { t: 'search', q, cat, limit: '100' }, report, signal);
       }
-      for (const item of items ?? []) releases.push(this.release(row.name, item));
-    }
-    return { releases, indexers };
+      for (const item of items ?? []) found.push(this.release(row.name, item));
+      return { report, found };
+    }));
+    return { releases: results.flatMap(r => r.found), indexers: results.map(r => r.report) };
   }
 
   // A show filed under another series is searched twice: by its own name in its own numbers, and as the series' season

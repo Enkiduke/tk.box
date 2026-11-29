@@ -61,7 +61,7 @@ const emptyLabel=(c:Station,now:number)=>c.programs.find(p=>p.start<=now&&p.end>
 // A stable shuffle: the same seed gives the same order, and a channel joining or leaving does not move the rest.
 const rank=(id:string,seed:string)=>{let h=2166136261;for(const ch of seed+id)h=Math.imul(h^ch.charCodeAt(0),16777619);return h>>>0;};
 export const shuffled=<T extends {id:string}>(list:T[],seed:string)=>[...list].sort((a,b)=>rank(a.id,seed)-rank(b.id,seed));
-function useNow(){const [now,setNow]=useState(Date.now);useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),30000);return()=>clearInterval(timer);},[]);return now;}
+function useNow(){const [now,setNow]=useState(Date.now);useEffect(()=>{const tick=()=>{if(!document.hidden)setNow(Date.now());},timer=setInterval(tick,30000);document.addEventListener('visibilitychange',tick);return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',tick);};},[]);return now;}
 
 // Home's Live TV rows: what's on now and next, capped (Settings › Home) so they never become the guide. Regular channels
 // and live events are separate rows. Favorites come first; without any, the first channels of the lineup stand in.
@@ -71,7 +71,7 @@ export function LiveNow({onWatch,busy}:{onWatch:WatchChannel;busy:boolean}) {
   const now=useNow(),start=Math.floor(now/1800000)*1800000,base=`/guide?start=${start}&end=${start+7200000}&limit=${settings.liveShuffle?60:settings.liveCount}&kind=channels&brief=1`;
   const favorites=useApi<Guide>(`${base}&filter=favorites`),none=favorites.data?.channels.length===0;
   const lineup=useApi<Guide>(none?`${base}&filter=all`:undefined),data=none?lineup:favorites;
-  useEffect(()=>{const timer=setInterval(data.reload,60000);return()=>clearInterval(timer);},[start,none]);
+  useEffect(()=>{const timer=setInterval(()=>{if(!document.hidden)data.reload();},60000);return()=>clearInterval(timer);},[start,none]);
   if(data.error)return <ErrorNotice message="Live TV could not be loaded." retry={data.reload}/>;
   if(!data.data?.channels.length)return null;
   // The order is fixed for this visit, so the minute refresh does not reshuffle the row.
@@ -82,7 +82,7 @@ export function LiveNow({onWatch,busy}:{onWatch:WatchChannel;busy:boolean}) {
 export function LiveEventsNow({onWatch,busy}:{onWatch:WatchChannel;busy:boolean}) {
   const settings=useHomeSettings(),now=useNow(),start=Math.floor(now/1800000)*1800000;
   const data=useApi<Guide>(`/guide?start=${start}&end=${start+7200000}&limit=${settings.liveCount}&kind=events&brief=1`);
-  useEffect(()=>{const timer=setInterval(data.reload,60000);return()=>clearInterval(timer);},[start]);
+  useEffect(()=>{const timer=setInterval(()=>{if(!document.hidden)data.reload();},60000);return()=>clearInterval(timer);},[start]);
   if(data.error)return <ErrorNotice message="Live events could not be loaded." retry={data.reload}/>;
   if(!data.data?.channels.length)return null;
   return <LiveRow title="Live events now" href={link('live',{filter:'all'})} channels={data.data.channels} now={now} onWatch={onWatch} busy={busy} events/>;
@@ -129,7 +129,7 @@ export function Live({admin,params,accountId,onWatch,busy,playing}:{admin:boolea
   useEffect(()=>{if(guide?.categories)setCategories(guide.categories);},[guide?.categories]);
   const filters:[Filter,string][]=[['all','All Channels'],...categories.map(c=>[c.id,c.name] as [Filter,string]),['custom','Plex Channels'],['favorites','Favorites']];
   useEffect(()=>{try{sessionStorage.setItem(`tk.box:guide:${accountId}`,filter);}catch{}},[filter,accountId]);
-  useEffect(()=>{const timer=setInterval(reloadGuide,60000);return()=>clearInterval(timer);},[]);
+  useEffect(()=>{const timer=setInterval(()=>{if(!document.hidden)reloadGuide();},60000);return()=>clearInterval(timer);},[]);
   // Resume following the clock if it catches up to a window the viewer browsed to.
   useEffect(()=>{if(browsedStart===slot)setBrowsedStart(undefined);},[browsedStart,slot]);
   useEffect(()=>{setSelection(undefined);},[start,filter,q,channel]);

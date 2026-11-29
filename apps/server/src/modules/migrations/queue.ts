@@ -15,5 +15,8 @@ export const queueMigrations: Migration[] = [
       last_error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX queue_open ON queue_items(kind, key) WHERE state IN ('queued','running');
-    CREATE INDEX queue_due ON queue_items(state, run_at);` }
+    CREATE INDEX queue_due ON queue_items(state, run_at);` },
+  { name: 'queue-kind-indexes', up: `
+    CREATE INDEX IF NOT EXISTS queue_kind_due ON queue_items(kind, run_at, id) WHERE state = 'queued';
+    CREATE INDEX IF NOT EXISTS queue_kind_finished ON queue_items(kind, updated_at DESC, id DESC) WHERE state IN ('done', 'failed');` }
 ];

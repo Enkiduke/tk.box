@@ -257,8 +257,8 @@ export function Row({title,href,children,className='',drift=0,headerActions}:{ti
     if(!drift){setLoops(false);return;}const el=ref.current;if(!el)return;
     // One set's width (cards plus the gap after the last), measured the same way with or without the copies so it settles.
     const check=()=>{const style=getComputedStyle(el),pad=parseFloat(style.paddingLeft)+parseFloat(style.paddingRight),gap=parseFloat(style.columnGap)||0;setLoops((endless.copies()?endless.setWidth():el.scrollWidth-pad+gap)>el.clientWidth);};
-    check();const resize=new ResizeObserver(check);resize.observe(el);return()=>resize.disconnect();
-  });
+    check();const resize=new ResizeObserver(check);resize.observe(el);if(track.current)resize.observe(track.current);return()=>resize.disconnect();
+  },[drift]);
   const glide=useGlide(ref,track);
   const scroll=(direction:number)=>{const el=ref.current;if(el)glide(direction*el.clientWidth*.85,looping);};
   return <section className={`row ${className}`}>

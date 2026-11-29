@@ -1,4 +1,4 @@
-import {forwardRef,useEffect,useImperativeHandle,useMemo,useRef,useState,type CSSProperties,type ReactNode,type RefObject} from 'react';
+import {forwardRef,memo,useEffect,useImperativeHandle,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type ReactNode,type RefObject} from 'react';
 import type Hls from 'hls.js';
 import {Icon} from './components.js';
 import {duration,timecode} from './hooks.js';
@@ -58,6 +58,8 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
   // Go Live reloads the stream at the live edge; `generation` restarts the player effect without a new URL.
   const [shifted,setShifted]=useState<TimeshiftState>(),[generationKey,setGenerationKey]=useState(0),hlsRef=useRef<Hls|undefined>(undefined),timeshiftRef=useRef(timeshift);timeshiftRef.current=timeshift;
   const stallRef=useRef(onStall);stallRef.current=onStall;
+  const markersRef=useRef(markers);markersRef.current=markers;
+  const showClockRef=useRef(false),syncRef=useRef<()=>void>(()=>{});
   // While a stalled seek recovers, the controls keep showing the seek target and a buffering spinner, as for any slow seek.
   const hold=useRef<{time:number;duration:number;playing:boolean}|undefined>(undefined);
   useEffect(()=>{setShifted(undefined);},[url]);
@@ -108,12 +110,34 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
       void shift('state').then(s=>{if(!generation.active)return;if(s.state==='EXPIRED')setShifted(s);else onError(message);},()=>{if(generation.active)onError(message);});
     };
     const progress=(kind:ProgressState,observation?:PlaybackObservation)=>{if(generation.active&&generation.started&&video.readyState>0&&Number.isFinite(video.currentTime))onProgress(video.currentTime*1000,kind,observation,generationKey);};
-    const sync=()=>setView({playing:hold.current?.playing??!video.paused,waiting:!!hold.current||!video.paused&&video.readyState<3,time:hold.current?.time??video.currentTime,duration:hold.current?.duration??video.duration,buffered:video.buffered.length?video.buffered.end(video.buffered.length-1):0,volume:video.volume,muted:video.muted});
-    const loaded=()=>{const at=resumeAt??startOffsetMs/1000;resumeAt=undefined;if(generation.active&&seekOnLoad&&at>0&&Number.isFinite(video.duration))video.currentTime=Math.min(at,Math.max(0,video.duration-.1));sync();};
+    let lastMarkerKey='';
+    const sync=(forceTime=false)=>{
+      const playing=hold.current?.playing??!video.paused;
+      const waiting=!!hold.current||!video.paused&&video.readyState<3;
+      const dur=hold.current?.duration??video.duration;
+      const curTime=hold.current?.time??video.currentTime;
+      const buf=video.buffered.length?video.buffered.end(video.buffered.length-1):0;
+      const curMarkers=markersRef.current;
+      const activeMarker=!live&&curMarkers?.length?curMarkers.find(m=>(curTime+mediaShift)*1000>=m.startMs&&(curTime+mediaShift)*1000<m.endMs-1000):undefined;
+      const markerKey=activeMarker?`${activeMarker.type}:${activeMarker.startMs}`:'';
+      const markerChanged=markerKey!==lastMarkerKey;
+      lastMarkerKey=markerKey;
+      const trackTime=!live&&(forceTime||showClockRef.current||markerChanged);
+      const nextTime=trackTime?curTime:undefined,nextBuf=trackTime?buf:undefined;
+      setView(prev=>{
+        const time=nextTime!==undefined?nextTime:prev.time;
+        const buffered=nextBuf!==undefined?nextBuf:prev.buffered;
+        const sameDur=Number.isNaN(prev.duration)&&Number.isNaN(dur)||prev.duration===dur;
+        if(prev.playing===playing&&prev.waiting===waiting&&sameDur&&prev.volume===video.volume&&prev.muted===video.muted&&prev.time===time&&prev.buffered===buffered)return prev;
+        return {playing,waiting,time,duration:dur,buffered,volume:video.volume,muted:video.muted};
+      });
+    };
+    syncRef.current=()=>sync(true);
+    const loaded=()=>{const at=resumeAt??startOffsetMs/1000;resumeAt=undefined;if(generation.active&&seekOnLoad&&at>0&&Number.isFinite(video.duration))video.currentTime=Math.min(at,Math.max(0,video.duration-.1));sync(true);};
     const playing=()=>{generation.started=true;setEnded(false);setCountdown(undefined);progress('playing');sync();};
     const time=()=>{sync();if(!video.paused&&Date.now()-last>10000){last=Date.now();progress('playing',mode==='playing'&&!video.seeking?sample('playing'):undefined);}};
-    const pause=()=>{progress('paused',video.ended?undefined:sample('paused'));sync();};
-    const ended=()=>{if(live)fail('The live stream ended unexpectedly.');else {terminal=sample('ended');progress('stopped',terminal);if(generation.active)endedRef.current?.();}sync();};
+    const pause=()=>{progress('paused',video.ended?undefined:sample('paused'));sync(true);};
+    const ended=()=>{if(live)fail('The live stream ended unexpectedly.');else {terminal=sample('ended');progress('stopped',terminal);if(generation.active)endedRef.current?.();}sync(true);};
     const error=()=>{if(video.error?.code!==1)fail('Playback could not continue. The source may be unavailable or incompatible with this browser.');};
     const stalls=new StallMeter();
     const waiting=()=>{if(generation.started&&!video.seeking&&!video.paused){stalls.start(performance.now());if(mode!=='buffering')report('buffering');}sync();};
@@ -125,7 +149,9 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
     const seeking=()=>{if(mode!=='seeking')report('seeking');if(hold.current&&Math.abs(video.currentTime-hold.current.time)>1)hold.current=undefined;if(generation.started)pendingSeek={at:performance.now(),time:video.currentTime};};
     const seeked=()=>{if(!video.paused&&video.readyState>=3)rendered();else resumed();};
     const ratechange=()=>{if(mode==='playing'&&!video.seeking)report('playing');};
-    const events={seeking,loadedmetadata:loaded,play:playing,timeupdate:time,pause:()=>{stalls.end(performance.now());pause();},ended,error,waiting,playing:rendered,volumechange:sync,progress:sync,seeked,ratechange} as const;
+    const onVolume=()=>sync();
+    const onProgressEvent=()=>sync();
+    const events={seeking,loadedmetadata:loaded,play:playing,timeupdate:time,pause:()=>{stalls.end(performance.now());pause();},ended,error,waiting,playing:rendered,volumechange:onVolume,progress:onProgressEvent,seeked,ratechange} as const;
     for(const [name,listener] of Object.entries(events))video.addEventListener(name,listener);
     if(url) {
       // Recent Chromium answers "maybe" for native HLS, but hls.js over MSE is the tested path; native HLS is the fallback without MSE.
@@ -271,7 +297,7 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
   useEffect(()=>{if(docked){setPanel(undefined);if(document.fullscreenElement)void document.exitFullscreen();}},[docked]);
   // Controls fade after a few idle seconds while playing, like a TV player.
   const timer=useRef(0);
-  const wake=()=>{setIdle(false);clearTimeout(timer.current);timer.current=window.setTimeout(()=>setIdle(true),3000);};
+  const wake=()=>{setIdle(was=>{if(was)syncRef.current();return false;});clearTimeout(timer.current);timer.current=window.setTimeout(()=>setIdle(true),3000);};
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   useEffect(()=>{
     if(docked||!url)return;
@@ -287,6 +313,9 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
     window.addEventListener('keydown',keys);return()=>window.removeEventListener('keydown',keys);
   },[docked,url,live,onChannel,channels,panel,rate,subtitleId,tracks,programs,program?.id,queue]);
   const shown=!idle||!view.playing||!!panel,position=scrub??view.time,known=!live&&Number.isFinite(view.duration)&&view.duration>0;
+  showClockRef.current=!live&&(docked||shown);
+  useEffect(()=>{if(showClockRef.current)syncRef.current();},[docked,shown]);
+  const captionControls=useMemo(()=>shown&&!docked?{bottom:bottomRef,top:topRef}:undefined,[shown,docked]);
   const activeTrack=subtitleTracks.find(t=>t.id===subtitleId);
   // Caption clock in media seconds: the player's own time for titles, broadcast time mapped into the program for channels.
   const captionTime=useMemo(()=>programs?()=>{const at=displayedUtc();return program&&at!==undefined?(program.mediaStartMs+at-program.start)/1000:NaN;}:()=>(ref.current?.currentTime??0)+shift,[programs,program?.id,program?.start,program?.mediaStartMs,shift]);
@@ -295,7 +324,7 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
   const videoInfo=[resolution(source),codec(source?.videoCodec)].filter(Boolean).join(' · ');
   return <aside ref={shell} className={`player ${docked?'docked':'immersive'} ${shown?'':'idle'}`} hidden={!url&&!tuning&&!loading} aria-label="Media player" onPointerMove={wake} onPointerDown={wake}>
     <video ref={ref} playsInline onClick={docked?onRestore:()=>{if(panel)setPanel(undefined);else toggle();}} onDoubleClick={docked?undefined:toggleFullscreen}/>
-    {url&&subtitleId&&captions&&<Captions video={ref} cues={captions} time={captionTime} subtitleStyle={subtitleStyle} docked={docked} controls={shown&&!docked?{bottom:bottomRef,top:topRef}:undefined} forced={!!activeTrack?.forced} language={activeTrack?.language}/>}
+    {url&&subtitleId&&captions&&<Captions video={ref} cues={captions} time={captionTime} subtitleStyle={subtitleStyle} docked={docked} controls={captionControls} forced={!!activeTrack?.forced} language={activeTrack?.language}/>}
     {(view.waiting||liveSwitching||reconnecting||tuning||loading)&&<span className="player-spinner spinner" role="status" aria-label={liveSwitching?'Switching to a backup feed':reconnecting?'Reconnecting':tuning?'Tuning channel':loading?'Starting':'Buffering'}/>}
     {docked?<>
       <div className="mini-controls">
@@ -391,30 +420,46 @@ export const PersistentPlayer=forwardRef<PlayerHandle,Props>(function Persistent
   </aside>;
 });
 // Draws the cues active at the media time (from `time`) over the picture, above the controls while they show.
-function Captions({video,cues,time,subtitleStyle,docked,controls,forced,language}:{video:RefObject<HTMLVideoElement|null>;cues:Caption[];time:()=>number;subtitleStyle:SubtitleStyle;docked:boolean;controls?:{bottom:RefObject<HTMLDivElement|null>;top:RefObject<HTMLDivElement|null>};forced:boolean;language?:string}) {
-  const [active,setActive]=useState<number[]>([]),[box,setBox]=useState({height:0,inset:0});
+const Captions=memo(function Captions({video,cues,time,subtitleStyle,docked,controls,forced,language}:{video:RefObject<HTMLVideoElement|null>;cues:Caption[];time:()=>number;subtitleStyle:SubtitleStyle;docked:boolean;controls?:{bottom:RefObject<HTMLDivElement|null>;top:RefObject<HTMLDivElement|null>};forced:boolean;language?:string}) {
+  const [active,setActive]=useState<number[]>([]),[box,setBox]=useState({height:0,inset:0}),[barHeight,setBarHeight]=useState(0);
+  const top=!docked&&(subtitleStyle.anchor==='top'||forced&&subtitleStyle.forcedTop);
   useEffect(()=>{
     const element=video.current;if(!element)return;let frame=0,key='';
     const update=()=>{const next=activeCaptions(cues,time()),nextKey=next.join(',');if(nextKey!==key){key=nextKey;setActive(next);}};
-    const loop=()=>{update();frame=requestAnimationFrame(loop);};
+    const loop=()=>{update();if(!element.paused&&!element.ended)frame=requestAnimationFrame(loop);else frame=0;};
+    const start=()=>{if(!frame&&!element.paused&&!element.ended)frame=requestAnimationFrame(loop);};
+    const stop=()=>{if(frame){cancelAnimationFrame(frame);frame=0;}update();};
     const measure=()=>{
       const {clientWidth:w,clientHeight:h,videoWidth:vw,videoHeight:vh}=element;
-      const picture=vw&&vh?Math.min(h,w*vh/vw):h;setBox({height:picture,inset:Math.max(0,(h-picture)/2)});
+      const picture=vw&&vh?Math.min(h,w*vh/vw):h;
+      const inset=Math.max(0,(h-picture)/2);
+      setBox(b=>b.height===picture&&b.inset===inset?b:{height:picture,inset});
     };
     const observer=new ResizeObserver(measure);observer.observe(element);
-    const events=['seeked','timeupdate','loadedmetadata','resize'] as const;
-    for(const name of events)element.addEventListener(name,name==='loadedmetadata'||name==='resize'?measure:update);
-    measure();update();loop();
-    return()=>{cancelAnimationFrame(frame);observer.disconnect();for(const name of events)element.removeEventListener(name,name==='loadedmetadata'||name==='resize'?measure:update);};
+    element.addEventListener('loadedmetadata',measure);element.addEventListener('resize',measure);
+    element.addEventListener('seeked',update);element.addEventListener('timeupdate',update);
+    element.addEventListener('play',start);element.addEventListener('playing',start);
+    element.addEventListener('pause',stop);element.addEventListener('ended',stop);
+    measure();update();start();
+    return()=>{cancelAnimationFrame(frame);observer.disconnect();
+      element.removeEventListener('loadedmetadata',measure);element.removeEventListener('resize',measure);
+      element.removeEventListener('seeked',update);element.removeEventListener('timeupdate',update);
+      element.removeEventListener('play',start);element.removeEventListener('playing',start);
+      element.removeEventListener('pause',stop);element.removeEventListener('ended',stop);};
   },[video,cues,time]);
+  useLayoutEffect(()=>{
+    const bar=controls&&(top?controls.top:controls.bottom).current;
+    if(!bar){setBarHeight(0);return;}
+    const read=()=>{const h=bar.offsetHeight;setBarHeight(prev=>prev===h?prev:h);};
+    read();const observer=new ResizeObserver(read);observer.observe(bar);return()=>observer.disconnect();
+  },[controls,top]);
   // The mini player keeps a fixed small size at the bottom; elsewhere cues clear whichever controls are on their side.
   const fontSize=docked?Math.max(11,box.height*.05):subtitleFontSize(subtitleStyle,box.height);
-  const top=!docked&&(subtitleStyle.anchor==='top'||forced&&subtitleStyle.forcedTop),bar=controls&&(top?controls.top:controls.bottom).current;
-  const offset=Math.max(box.inset+box.height*(docked?5:subtitleStyle.position)/100,bar?bar.offsetHeight+8:0);
+  const offset=Math.max(box.inset+box.height*(docked?5:subtitleStyle.position)/100,barHeight?barHeight+8:0);
   return <div className="player-captions" lang={language} style={{...captionBox(subtitleStyle),...(top?{top:offset}:{bottom:offset}),fontSize}} aria-hidden="true">
     {active.map(i=><CaptionCue key={i} lines={cues[i]!.lines} style={subtitleStyle}/>)}
   </div>;
-}
+});
 // Conversions the source already fits within would only replay the original, so they are left out;
 // when no conversion is possible for one reason, that reason shows once instead of on every row.
 function QualityChoices({options,selected,source,disabled,onSelect}:{options:QualityOption[];selected:Quality;source?:SourceInfo;disabled:boolean;onSelect:(q:Quality)=>void}) {
@@ -429,7 +474,7 @@ function QualityChoices({options,selected,source,disabled,onSelect}:{options:Qua
   </div>;
 }
 // The queue as a list, with the playing title marked and scrolled into view, and the Autoplay switch.
-function QueuePanel({queue,autoplay,onAutoplay,onPick}:{queue:QueueState;autoplay:boolean;onAutoplay:(on:boolean)=>void;onPick:(index:number)=>void}) {
+const QueuePanel=memo(function QueuePanel({queue,autoplay,onAutoplay,onPick}:{queue:QueueState;autoplay:boolean;onAutoplay:(on:boolean)=>void;onPick:(index:number)=>void}) {
   const current=useRef<HTMLButtonElement>(null);
   // The show's name only helps when the queue spans several shows or movies.
   const mixed=new Set(queue.items.map(i=>i.type==='episode'?i.showId:i.id)).size>1;
@@ -443,7 +488,7 @@ function QueuePanel({queue,autoplay,onAutoplay,onPick}:{queue:QueueState;autopla
         <span className="queue-text"><strong>{queueLabel(item)}</strong>{detail&&<small>{detail}</small>}</span>
       </button></li>;})}</ol>
   </>;
-}
+});
 // The next title's art when one ends, with the Autoplay countdown on Play Now.
 function UpNext({item,countdown,countdownSeconds,onPlay,onCancel}:{item:CatalogItem;countdown?:number;countdownSeconds:number;onPlay:()=>void;onCancel:()=>void}) {
   const art=queueArt(item),detail=queueDetail(item);

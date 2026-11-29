@@ -181,8 +181,8 @@ export async function buildApp(config: Config, db: Db, vault: Vault, plex: PlexA
   const bus = new EventBus((message, detail) => app.log.warn(detail, message));
   // Plex caches go first, so every module reacting to the same change (and every page told to reload) reads Plex anew.
   bus.on('plex.library.changed', () => plex.forgetIndexes());
-  bus.on('library.edited', () => plex.forgetMetadata());
-  bus.on('library.title.changed', ({ change }) => { if (change === 'file' || change === 'removed') plex.forgetMetadata(); });
+  bus.on('library.edited', ({ by }) => plex.forgetMetadata(by));
+  bus.on('library.title.changed', ({ change }) => { if (change === 'file' || change === 'removed') plex.forgetTitleChanges(); });
   // Background work reads Plex with the owner's Plex token from Admin › Connections.
   const serviceKeys = new ServiceKeys(db, vault);
   const plexOwner = ownerGrant(new PlexBackground(serviceKeys, plex, (message, detail) => app.log.warn(detail, message)), plex);

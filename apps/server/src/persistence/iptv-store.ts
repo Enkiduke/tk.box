@@ -41,7 +41,7 @@ export const identityResolution=z.object({expectedRevision:z.number().int().nonn
 // Guide placeholders that do not count as a program for "has guide data".
 const GUIDE_FILLER=/^\s*(no (program(me)?s?|programming|information|info|data|listings?|epg)( available)?|to be (announced|determined)|tba|tbd|off ?air|sign ?off|close ?down|channel off ?air)\s*\.?\s*$/i;
 export class IptvStore {
-  private scheduleStackCache=new Map<string,{version:string;keys:Map<string,string>}>();
+  private scheduleStackCache=new Map<string,{version:string;validUntil:number;keys:Map<string,string>}>();
   // Decrypted snapshots and channel records, reused while their stored ciphertext is unchanged: a guide is megabytes, so
   // decrypting and parsing it once per request was most of a guide page's cost. Callers treat these objects as read-only.
   private decodedSnapshots=new Map<string,{version:number;value:unknown}>();
@@ -122,6 +122,9 @@ export class IptvStore {
       this.q('DELETE FROM iptv_source_feeds WHERE source_id=? OR feed_id=?').run(id,id);
       this.q('DELETE FROM iptv_channels WHERE source_id=?').run(id);
       this.q('DELETE FROM iptv_sources WHERE id=?').run(id);
+      this.decodedSnapshots.delete(id);
+      this.scheduleStackCache.delete(id);
+      this.historyGuideCache.clear();
       this.audit(actor,'iptv_source_removed',id,now);
       if(ownFeed&&!this.q('SELECT 1 FROM iptv_source_feeds WHERE feed_id=?').get(ownFeed))this.remove(actor,ownFeed,this.source(ownFeed).revision,now);
       return {status:'removed' as const,id};
@@ -255,16 +258,26 @@ export class IptvStore {
     const release=this.q("DELETE FROM lineup_numbers WHERE channel_id=? AND channel_id NOT IN (SELECT channel_id FROM iptv_favorites) AND (SELECT listing FROM iptv_channels WHERE id=?)='auto'");
     for(const c of channels){const event=Number(sports&&(events.get(c.group)??c.row.event===1)),exempt=Number(!!settings.get(c.group)?.guide_exempt||always(c.name)||always(c.group));put.run(event,exempt,c.row.id,event,exempt);if(event&&!c.row.event)release.run(c.row.id,c.row.id);}
   }
+  private sourceGuideContext(sourceId:string,feedId:string) {
+    const feed=this.source(feedId);
+    if(feed.kind!=='xmltv')return undefined;
+    const snapshot=this.snapshot<M3uSnapshot>(this.source(sourceId)),xml=this.snapshot<XmlSnapshot>(feed);
+    if(!snapshot||!xml)return undefined;
+    const rows=this.q('SELECT channel_id,value FROM iptv_mappings WHERE feed_id=? AND channel_id IN (SELECT id FROM iptv_channels WHERE source_id=?)').all(feedId,sourceId) as {channel_id:string;value:string}[];
+    const manual=new Map(rows.map(m=>[m.channel_id,JSON.parse(m.value) as GuideMapping]));
+    return {snapshot,xml,manual};
+  }
   // Merged intervals of real programs on each channel's guide, so the listing rule can ask "anything on soon?" in SQL.
   coverage(sourceId:string) {
     this.q('DELETE FROM iptv_guide_coverage WHERE channel_id IN (SELECT id FROM iptv_channels WHERE source_id=?)').run(sourceId);
     const feedId=this.status(sourceId).feedId;if(!feedId)return;
-    const cache=new Map<string,M3uSnapshot|XmlSnapshot|undefined>(),byXml=new Map<string,Program[]>(),put=this.q('INSERT INTO iptv_guide_coverage VALUES(?,?,?)');
-    let indexed=false;
+    const ctx=this.sourceGuideContext(sourceId,feedId);if(!ctx)return;
+    const byXml=new Map<string,Program[]>(),put=this.q('INSERT INTO iptv_guide_coverage VALUES(?,?,?)');
+    for(const p of ctx.xml.programs)if(!GUIDE_FILLER.test(p.title)){const list=byXml.get(p.channelId);if(list)list.push(p);else byXml.set(p.channelId,[p]);}
     for(const c of this.channels(sourceId)){
       if(!c.present||c.conflict)continue;
-      const data=this.guideData(c.id,feedId,cache),xmlId=data.mapping?.xmlId;if(!xmlId||!data.xml)continue;
-      if(!indexed&&(indexed=true))for(const p of data.xml.programs)if(!GUIDE_FILLER.test(p.title)){const list=byXml.get(p.channelId);if(list)list.push(p);else byXml.set(p.channelId,[p]);}
+      const mapping=resolveGuideMapping({sourceId,feedId,channelId:c.id},this.provider(c),ctx.snapshot.channels,ctx.xml,ctx.manual.get(c.id));
+      const xmlId=mapping?.xmlId;if(!xmlId)continue;
       const spans=(byXml.get(xmlId)??[]).map(p=>[p.start,p.end] as [number,number]).sort((a,b)=>a[0]-b[0]),merged:[number,number][]=[];
       for(const [start,end] of spans){const last=merged.at(-1);if(last&&start<=last[1]+60000)last[1]=Math.max(last[1],end);else merged.push([start,end]);}
       for(const [start,end] of merged)put.run(c.id,start,end);
@@ -305,21 +318,25 @@ export class IptvStore {
     if(!link.feed_id)return new Map<string,string>();
     // Guide mapping edits have their own revision, independent of the playlist revision.
     const mappings=this.q('SELECT channel_id,value FROM iptv_mappings WHERE feed_id=? AND channel_id IN (SELECT id FROM iptv_channels WHERE source_id=?) ORDER BY channel_id').all(link.feed_id,sourceId) as {channel_id:string;value:string}[];
-    const now=Math.floor(Date.now()/60000)*60000,version=JSON.stringify([link.revision,link.feed_id,link.guide_revision,now,mappings]);
-    const cached=this.scheduleStackCache.get(sourceId);if(cached?.version===version)return cached.keys;
+    const now=Date.now(),version=JSON.stringify([link.revision,link.feed_id,link.guide_revision,mappings]);
+    const cached=this.scheduleStackCache.get(sourceId);if(cached?.version===version&&now<cached.validUntil)return cached.keys;
     // Include health-hidden feeds so a primary failing does not change the station's stack key.
     const channels=this.channels(sourceId).filter(c=>c.present&&!c.conflict&&!c.event),manual=new Map(mappings.map(m=>[m.channel_id,JSON.parse(m.value) as GuideMapping]));
-    let keys=new Map<string,string>();
+    let keys=new Map<string,string>(),validUntil=Infinity;
     if(channels.some(c=>c.stack_key===null)) {
       const snapshot=this.snapshot<M3uSnapshot>(this.source(sourceId)),xml=this.snapshot<XmlSnapshot>(this.source(link.feed_id));
       if(snapshot&&xml) {
+        const horizon=48*3600000;
         const candidates=channels.map(c=>{const p=this.provider(c),mapping=c.stack_key===null?resolveGuideMapping({sourceId,feedId:link.feed_id!,channelId:c.id},p,snapshot.channels,xml,manual.get(c.id)):undefined;
-          return {id:c.id,key:this.stackOf(c,p),automatic:c.stack_key===null,xmlId:mapping?.xmlId};});
-        keys=scheduleStackKeys(candidates.map(c=>({...c,...(c.xmlId?{programs:channelPrograms(xml,c.xmlId)}:{} )})),now);
+          const programs=mapping?.xmlId?channelPrograms(xml,mapping.xmlId):undefined;
+          if(programs)for(const prog of programs){if(prog.end>now&&prog.end<validUntil)validUntil=prog.end;const enters=prog.start-horizon;if(enters>now&&enters<validUntil)validUntil=enters;}
+          return {id:c.id,key:this.stackOf(c,p),automatic:c.stack_key===null,...(programs?{programs}:{})};});
+        keys=scheduleStackKeys(candidates,now);
       }
     }
+    validUntil=Math.max(validUntil,now+60000);
     if(this.scheduleStackCache.size>=64)this.scheduleStackCache.clear();
-    this.scheduleStackCache.set(sourceId,{version,keys});return keys;
+    this.scheduleStackCache.set(sourceId,{version,validUntil,keys});return keys;
   }
   private feeds():Feed[] {const stacks=new Map<string,Map<string,string>>();return (this.q(`SELECT c.id,c.source_id,c.display_name,c.stack_key,c.encrypted_provider,n.number,n.position,(SELECT h.status FROM iptv_channel_health h WHERE h.channel_id=c.id) AS health,c.event AS sports,(SELECT w.stack_key FROM sports_windows w WHERE w.channel_id=c.id) AS event,ew.sport AS event_sport,ew.league_key AS event_league,ew.start AS event_start FROM iptv_channels c JOIN lineup_numbers n ON n.channel_id=c.id LEFT JOIN sports_windows ew ON ew.channel_id=c.id WHERE ${viewable} ORDER BY n.position,n.number,c.id`).all() as (ChannelRow&{health:string|null;sports:number|null;event:string|null;event_sport:string|null;event_league:string|null;event_start:number|null})[]).map(c=>{const p=this.provider(c),q=quality(p.name)??quality(c.display_name??'');
     if(!c.sports&&!stacks.has(c.source_id))stacks.set(c.source_id,this.automaticStackKeys(c.source_id));
@@ -439,10 +456,10 @@ export class IptvStore {
   }
   // Server-side only: names and listings of a source's event channels, for event matching.
   sportsChannels(sourceId:string,from:number,to:number) {
-    const cache=new Map<string,M3uSnapshot|XmlSnapshot|undefined>(),feedId=this.status(sourceId).feedId;
+    const feedId=this.status(sourceId).feedId,ctx=feedId?this.sourceGuideContext(sourceId,feedId):undefined;
     return this.channels(sourceId).filter(c=>c.event&&c.present&&!c.conflict&&c.listing!=='hidden').map(c=>{
-      const p=this.provider(c),data=feedId?this.guideData(c.id,feedId,cache):undefined,xmlId=data?.mapping?.xmlId;
-      const programs=xmlId?channelPrograms(data!.xml,xmlId).filter(x=>x.end>from&&x.start<to).map(x=>({start:x.start,end:x.end,title:x.title,...(x.subtitle?{subtitle:x.subtitle}:{})})):[];
+      const p=this.provider(c),mapping=ctx?resolveGuideMapping({sourceId,feedId:feedId!,channelId:c.id},p,ctx.snapshot.channels,ctx.xml,ctx.manual.get(c.id)):undefined,xmlId=mapping?.xmlId;
+      const programs=xmlId?channelPrograms(ctx!.xml,xmlId).filter(x=>x.end>from&&x.start<to).map(x=>({start:x.start,end:x.end,title:x.title,...(x.subtitle?{subtitle:x.subtitle}:{})})):[];
       return {id:c.id,name:p.name,group:p.group,programs};
     });
   }

@@ -160,6 +160,10 @@ export class LibraryStore {
     return row ? JSON.parse(row.value) as QualityProfile : undefined;
   }
   profiles() { return (prepared(this.db, 'SELECT id, name FROM pick_profiles ORDER BY id').all() as { id: number; name: string }[]); }
+  profileMap() {
+    return new Map((prepared(this.db, 'SELECT id, name, value FROM pick_profiles ORDER BY id').all() as { id: number; name: string; value: string }[])
+      .map(r => [r.id, { name: r.name, value: JSON.parse(r.value) as QualityProfile }]));
+  }
   // Each profile in full, with the built-in it came from and how many titles use it.
   profileRows() {
     return (prepared(this.db, 'SELECT p.id, p.name, p.value, p.built_in, (SELECT COUNT(*) FROM library_titles t WHERE t.profile_id = p.id) AS used FROM pick_profiles p ORDER BY p.id').all() as
@@ -273,11 +277,31 @@ export class LibraryStore {
     return (prepared(this.db, 'SELECT season, monitored FROM library_seasons WHERE title_id = ? ORDER BY season').all(titleId) as { season: number; monitored: number }[])
       .map(r => ({ season: r.season, monitored: !!r.monitored }));
   }
+  allSeasons(): Map<number, SeasonRow[]> {
+    const byTitle = new Map<number, SeasonRow[]>();
+    for (const r of prepared(this.db, 'SELECT title_id, season, monitored FROM library_seasons ORDER BY title_id, season').all() as { title_id: number; season: number; monitored: number }[]) {
+      const row: SeasonRow = { season: r.season, monitored: !!r.monitored };
+      const list = byTitle.get(r.title_id);
+      if (list) list.push(row); else byTitle.set(r.title_id, [row]);
+    }
+    return byTitle;
+  }
   episodes(titleId: number): EpisodeRow[] {
     return (prepared(this.db, 'SELECT * FROM library_episodes WHERE title_id = ? ORDER BY season, episode').all(titleId) as
       { season: number; episode: number; name: string | null; air_date: string | null; air_at: number | null; air_time: number | null; runtime: number | null; monitored: number }[])
       .map(r => ({ season: r.season, episode: r.episode, ...opt('name', r.name), ...opt('airDate', r.air_date), ...opt('airAt', r.air_at), ...opt('airTime', r.air_time), ...opt('runtime', r.runtime),
         monitored: !!r.monitored }));
+  }
+  allEpisodes(): Map<number, EpisodeRow[]> {
+    const byTitle = new Map<number, EpisodeRow[]>();
+    for (const r of prepared(this.db, 'SELECT * FROM library_episodes ORDER BY title_id, season, episode').all() as
+      { title_id: number; season: number; episode: number; name: string | null; air_date: string | null; air_at: number | null; air_time: number | null; runtime: number | null; monitored: number }[]) {
+      const row: EpisodeRow = { season: r.season, episode: r.episode, ...opt('name', r.name), ...opt('airDate', r.air_date), ...opt('airAt', r.air_at), ...opt('airTime', r.air_time), ...opt('runtime', r.runtime),
+        monitored: !!r.monitored };
+      const list = byTitle.get(r.title_id);
+      if (list) list.push(row); else byTitle.set(r.title_id, [row]);
+    }
+    return byTitle;
   }
   // A show's seasons and episodes as TMDB now lists them (refresh-title). Ones TMDB dropped go, unless a file is mapped
   // to them. Specials (season 0) are never stored.
@@ -333,6 +357,16 @@ export class LibraryStore {
 
   // Newest first. A movie has one; two means an upgrade stopped between recording the new file and deleting the old.
   files(titleId: number) { return (prepared(this.db, 'SELECT * FROM library_files WHERE title_id = ? ORDER BY imported_at DESC, id DESC').all(titleId) as FileRaw[]).map(file); }
+  newestMovieFiles() {
+    const byTitle = new Map<number, LibraryFileRow & { grabbedAt?: number }>();
+    for (const r of prepared(this.db, `SELECT f.*, g.sent_at AS grab_sent_at FROM library_files f
+      JOIN library_titles t ON t.id = f.title_id AND t.kind = 'movie'
+      LEFT JOIN grabs g ON g.id = f.grab_id
+      ORDER BY f.title_id, f.imported_at DESC, f.id DESC`).all() as (FileRaw & { grab_sent_at: number | null })[]) {
+      if (!byTitle.has(r.title_id)) byTitle.set(r.title_id, { ...file(r), ...opt('grabbedAt', r.grab_sent_at) });
+    }
+    return byTitle;
+  }
   // Titles with more than one file row for a movie: leftovers of an upgrade cut short.
   leftoverFiles() {
     return (prepared(this.db, `SELECT f.* FROM library_files f JOIN library_titles t ON t.id = f.title_id WHERE t.kind = 'movie' AND f.title_id IN
@@ -369,6 +403,7 @@ export class LibraryStore {
   openGrabs() { return (prepared(this.db, `SELECT * FROM grabs WHERE ${OPEN} ORDER BY id`).all() as GrabRaw[]).map(grab); }
   // Grabs under way (not seeding), for the 30-second check.
   activeGrabs() { return (prepared(this.db, `SELECT * FROM grabs WHERE ${ACTIVE} ORDER BY id`).all() as GrabRaw[]).map(grab); }
+  activeGrabsFor(titleId: number) { return (prepared(this.db, `SELECT * FROM grabs WHERE title_id = ? AND ${ACTIVE} ORDER BY id`).all(titleId) as GrabRaw[]).map(grab); }
   hasOpenGrabs() { return !!prepared(this.db, `SELECT 1 FROM grabs WHERE ${ACTIVE} LIMIT 1`).get(); }
   // Seeding torrents, for the hourly seeding check.
   seedingGrabs() { return (prepared(this.db, `SELECT * FROM grabs WHERE state = 'seeding' ORDER BY id`).all() as GrabRaw[]).map(grab); }
@@ -387,6 +422,16 @@ export class LibraryStore {
   // A show's episodes with a grab under way.
   grabbingEpisodes(titleId: number): EpisodeRef[] {
     return (prepared(this.db, `SELECT episodes FROM grabs WHERE title_id = ? AND ${ACTIVE}`).all(titleId) as { episodes: string }[]).flatMap(r => json<EpisodeRef[]>(r.episodes, []));
+  }
+  allGrabbingEpisodes() {
+    const byTitle = new Map<number, EpisodeRef[]>();
+    for (const r of prepared(this.db, `SELECT title_id, episodes FROM grabs WHERE ${ACTIVE}`).all() as { title_id: number; episodes: string }[]) {
+      const eps = json<EpisodeRef[]>(r.episodes, []);
+      if (!eps.length) continue;
+      const list = byTitle.get(r.title_id);
+      if (list) list.push(...eps); else byTitle.set(r.title_id, [...eps]);
+    }
+    return byTitle;
   }
   // Titles with a grab under way (library.state's downloading).
   grabbingTitles() { return new Set((prepared(this.db, `SELECT DISTINCT title_id FROM grabs WHERE ${ACTIVE}`).all() as { title_id: number }[]).map(r => r.title_id)); }
@@ -478,6 +523,14 @@ export class LibraryStore {
     const r = prepared(this.db, 'SELECT * FROM searches WHERE title_id = ? AND scope = ?').get(titleId, scope) as { title_id: number; scope: string; last_at: number; misses: number; next_at: number } | undefined;
     return r ? { titleId: r.title_id, scope: r.scope, lastAt: r.last_at, misses: r.misses, nextAt: r.next_at } satisfies SearchRow : undefined;
   }
+  searchesFor(titleId: number) {
+    const rows = prepared(this.db, 'SELECT * FROM searches WHERE title_id = ?').all(titleId) as { title_id: number; scope: string; last_at: number; misses: number; next_at: number }[];
+    return new Map(rows.map(r => [r.scope, { titleId: r.title_id, scope: r.scope, lastAt: r.last_at, misses: r.misses, nextAt: r.next_at } satisfies SearchRow]));
+  }
+  allSearches() {
+    const rows = prepared(this.db, 'SELECT * FROM searches').all() as { title_id: number; scope: string; last_at: number; misses: number; next_at: number }[];
+    return new Map(rows.map(r => [`${r.title_id}:${r.scope}`, { titleId: r.title_id, scope: r.scope, lastAt: r.last_at, misses: r.misses, nextAt: r.next_at } satisfies SearchRow]));
+  }
   // A title's searches start their misses over, each due by `dueBy` (a show's; a movie's is timed by the library).
   resetSearches(titleId: number, dueBy: number) {
     prepared(this.db, 'UPDATE searches SET misses = 0, next_at = MIN(next_at, ?) WHERE title_id = ?').run(dueBy, titleId);
@@ -494,6 +547,17 @@ export class LibraryStore {
     const byEpisode = new Map<string, LibraryFileRow>();
     for (const r of rows) if (!byEpisode.has(`${r.season}:${r.episode}`)) byEpisode.set(`${r.season}:${r.episode}`, file(r));
     return byEpisode;
+  }
+  allEpisodeFiles() {
+    const byTitle = new Map<number, Map<string, LibraryFileRow>>();
+    for (const r of prepared(this.db, `SELECT fe.title_id AS fe_title_id, fe.season, fe.episode, f.* FROM library_file_episodes fe JOIN library_files f ON f.id = fe.file_id
+      ORDER BY fe.title_id, f.imported_at DESC, f.id DESC`).all() as (FileRaw & { fe_title_id: number; season: number; episode: number })[]) {
+      let byEpisode = byTitle.get(r.fe_title_id);
+      if (!byEpisode) byTitle.set(r.fe_title_id, byEpisode = new Map());
+      const key = `${r.season}:${r.episode}`;
+      if (!byEpisode.has(key)) byEpisode.set(key, file(r));
+    }
+    return byTitle;
   }
   // Movies for the calendar (library.calendar decides which it shows): each with its TMDB dates and whether tk.box has
   // a file.

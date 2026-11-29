@@ -74,9 +74,10 @@ export const vodPlaybackModule = defineModule({
       // The viewer's place is held (or refused over the limit) before any delivery starts.
       const ticket = sessions.reserve('vod', hash);
       try {
-        if (route.kind === 'direct') { const created = playback.createVod(hash, input.ratingKey, startOffsetMs); watching(created); return { ...created, ...details }; }
+        const meta = { duration: item.duration, librarySectionID: item.librarySectionID };
+        if (route.kind === 'direct') { const created = playback.createVod(hash, input.ratingKey, startOffsetMs, 'direct', meta); watching(created); return { ...created, ...details }; }
         if (requested && requested.id !== plexSelected?.id) await plex.selectAudioStream(grant, item, requested.id);
-        const created = playback.createVod(hash, input.ratingKey, startOffsetMs, route.kind === 'remux' ? 'remux' : 'transcode');
+        const created = playback.createVod(hash, input.ratingKey, startOffsetMs, route.kind === 'remux' ? 'remux' : 'transcode', meta);
         try {
           const decision = await transcodes.start(created.id, hash, grant, item, route, requested || otherTrack ? { id: target!.id, codec: target!.codec } : undefined);
           watching(created, decision);

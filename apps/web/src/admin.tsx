@@ -1,32 +1,35 @@
-import {useEffect} from 'react';
+import {lazy,Suspense,useEffect} from 'react';
 import type {Principal} from '../../../packages/contracts/src/index.js';
-import {Empty,Icon} from './components.js';
+import {Empty,Icon,Loading} from './components.js';
 import {link,replaceRoute} from './hooks.js';
-import {Tabs} from './manage-ui.js';
+import {Tabs,type TitlePane} from './manage-ui.js';
 import {SectionHead,remember,remembered} from './settings-ui.js';
-import {CustomChannelSettings} from './channels.js';
-import {LiveSportsSettings,ServerPlaybackSettings,SourceSettings} from './admin-settings.js';
-import {ConnectionsSettings} from './admin-connections.js';
-import {ExploreAdmin} from './explore-admin.js';
-import {ArtworkAdmin,CollectionsAdmin} from './artwork-admin.js';
-import {CleanupAdmin} from './cleanup-admin.js';
-import {RequestsAdmin} from './requests-admin.js';
-
-import {ActivityPage} from './history-admin.js';
 import {AdminConsole} from './admin-console.js';
-import {UsersAdmin} from './users-admin.js';
-import {ScheduleAdmin} from './schedule-admin.js';
-import {DownloadHistoryPage,DownloadsPage,WantedPage} from './downloads-admin.js';
-import {MoviesPage} from './movies-admin.js';
-import {MovieDialog} from './movie-dialog.js';
-import {ShowsPage} from './shows-admin.js';
-import type {TitlePane} from './manage-ui.js';
-import {PickRulesPage} from './pick-rules-admin.js';
-import {LibrarySettingsPage} from './library-settings-admin.js';
-import {SubtitlesPage} from './subtitles-admin.js';
 import './admin.css';
 
-export {ConnectionsRecovery} from './admin-connections.js';
+// Each Admin section loads on demand so opening one section doesn't ship the entire admin suite.
+const CustomChannelSettings=lazy(()=>import('./channels.js').then(m=>({default:m.CustomChannelSettings})));
+const LiveSportsSettings=lazy(()=>import('./admin-settings.js').then(m=>({default:m.LiveSportsSettings})));
+const ServerPlaybackSettings=lazy(()=>import('./admin-settings.js').then(m=>({default:m.ServerPlaybackSettings})));
+const SourceSettings=lazy(()=>import('./admin-settings.js').then(m=>({default:m.SourceSettings})));
+const ConnectionsSettings=lazy(()=>import('./admin-connections.js').then(m=>({default:m.ConnectionsSettings})));
+const ExploreAdmin=lazy(()=>import('./explore-admin.js').then(m=>({default:m.ExploreAdmin})));
+const ArtworkAdmin=lazy(()=>import('./artwork-admin.js').then(m=>({default:m.ArtworkAdmin})));
+const CollectionsAdmin=lazy(()=>import('./artwork-admin.js').then(m=>({default:m.CollectionsAdmin})));
+const CleanupAdmin=lazy(()=>import('./cleanup-admin.js').then(m=>({default:m.CleanupAdmin})));
+const RequestsAdmin=lazy(()=>import('./requests-admin.js').then(m=>({default:m.RequestsAdmin})));
+const ActivityPage=lazy(()=>import('./history-admin.js').then(m=>({default:m.ActivityPage})));
+const UsersAdmin=lazy(()=>import('./users-admin.js').then(m=>({default:m.UsersAdmin})));
+const ScheduleAdmin=lazy(()=>import('./schedule-admin.js').then(m=>({default:m.ScheduleAdmin})));
+const DownloadHistoryPage=lazy(()=>import('./downloads-admin.js').then(m=>({default:m.DownloadHistoryPage})));
+const DownloadsPage=lazy(()=>import('./downloads-admin.js').then(m=>({default:m.DownloadsPage})));
+const WantedPage=lazy(()=>import('./downloads-admin.js').then(m=>({default:m.WantedPage})));
+const MoviesPage=lazy(()=>import('./movies-admin.js').then(m=>({default:m.MoviesPage})));
+const MovieDialog=lazy(()=>import('./movie-dialog.js').then(m=>({default:m.MovieDialog})));
+const ShowsPage=lazy(()=>import('./shows-admin.js').then(m=>({default:m.ShowsPage})));
+const PickRulesPage=lazy(()=>import('./pick-rules-admin.js').then(m=>({default:m.PickRulesPage})));
+const LibrarySettingsPage=lazy(()=>import('./library-settings-admin.js').then(m=>({default:m.LibrarySettingsPage})));
+const SubtitlesPage=lazy(()=>import('./subtitles-admin.js').then(m=>({default:m.SubtitlesPage})));
 
 // The Admin console: server-wide settings and media management tools, apart from each viewer's own Settings.
 // It is its own bundle, loaded only when an administrator opens it, so none of it reaches viewers or the player.
@@ -89,12 +92,12 @@ export function Admin({me,params}:{me:Principal;params:URLSearchParams}) {
     <div className="settings-layout">
       <nav className="settings-nav admin-nav" aria-label="Admin sections">{groups.map(([group,items])=><div key={group} className="admin-nav-group"><span className="admin-nav-heading">{group}</span>
         <div className="admin-nav-items">{items.filter(([id])=>me.owner||!ownerOnly.has(id)).map(([id,label,icon])=><button key={id} aria-current={current===id?'page':undefined} onClick={()=>open(id)}><Icon name={icon} size={18}/>{label}</button>)}</div></div>)}</nav>
-      <div className="settings-main">{current==='channels'?<CustomChannelSettings/>:current==='iptv'?<IptvPage params={params}/>
-        :current==='collections'?<CollectionsAdmin/>:current==='artwork'?<ArtworkAdmin params={params}/>:current==='connections'?<ConnectionsSettings params={params}/>:current==='explore'?<ExploreAdmin params={params}/>:current==='requests'?<RequestsAdmin/>:current==='queue'?<DownloadsPage params={params}/>:current==='download-history'?<DownloadHistoryPage params={params}/>:current==='wanted'?<WantedPage/>:current==='movies'?<MoviesPage/>:current==='shows'?<ShowsPage/>:current==='rules'?<PickRulesPage/>:current==='download-settings'?<LibrarySettingsPage/>:current==='subtitles'?<SubtitlesPage/>:current==='cleanup'?<CleanupAdmin/>:current==='activity'?<ActivityPage params={params}/>:current==='users'?<UsersAdmin/>:current==='schedule'?<ScheduleAdmin/>:<PlaybackSection/>}</div>
+      <div className="settings-main"><Suspense fallback={<Loading/>}>{current==='channels'?<CustomChannelSettings/>:current==='iptv'?<IptvPage params={params}/>
+        :current==='collections'?<CollectionsAdmin/>:current==='artwork'?<ArtworkAdmin params={params}/>:current==='connections'?<ConnectionsSettings params={params}/>:current==='explore'?<ExploreAdmin params={params}/>:current==='requests'?<RequestsAdmin/>:current==='queue'?<DownloadsPage params={params}/>:current==='download-history'?<DownloadHistoryPage params={params}/>:current==='wanted'?<WantedPage/>:current==='movies'?<MoviesPage/>:current==='shows'?<ShowsPage/>:current==='rules'?<PickRulesPage/>:current==='download-settings'?<LibrarySettingsPage/>:current==='subtitles'?<SubtitlesPage/>:current==='cleanup'?<CleanupAdmin/>:current==='activity'?<ActivityPage params={params}/>:current==='users'?<UsersAdmin/>:current==='schedule'?<ScheduleAdmin/>:<PlaybackSection/>}</Suspense></div>
     </div>
-    {Number(title)>0&&<MovieDialog key={title} id={Number(title)} pane={(panes.has(params.get('pane')??'')?params.get('pane'):'overview') as TitlePane}
+    {Number(title)>0&&<Suspense fallback={null}><MovieDialog key={title} id={Number(title)} pane={(panes.has(params.get('pane')??'')?params.get('pane'):'overview') as TitlePane}
       scope={params.get('scope')??undefined} setPane={(pane,scope)=>replaceRoute(withMovie(params,title!,pane,scope))}
-      onClose={()=>replaceRoute(withMovie(params))}/>}
+      onClose={()=>replaceRoute(withMovie(params))}/></Suspense>}
     <AdminConsole/>
   </div>;
 }

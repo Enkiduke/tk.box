@@ -117,11 +117,20 @@ function frameCount(buf: Buffer, uid: number) {
   return undefined;
 }
 
-// Reads one block at a cue. The cluster header (ID + size) is 5 to 12 bytes, so the block
-// starts at one of eight offsets; exactly one must parse as a block of this track.
-async function block(read: RangeReader, clusterStart: number, cue: Cue, track: Track) {
+const COALESCE_GAP = 32 * 1024;
+const MAX_COALESCED_SPAN = 60 * 1024;
+
+// Reads one block at a cue from a prefetched span buffer when available, falling back to `read` only if the block extends past it.
+async function block(read: RangeReader, clusterStart: number, cue: Cue, track: Track, span?: { start: number; buf: Buffer }) {
   const from = clusterStart + 5 + cue.relative;
-  let buf = await read(from, from + BLOCK_WINDOW);
+  let buf: Buffer;
+  if (span && from >= span.start && from < span.start + span.buf.length) {
+    const offsetInSpan = from - span.start;
+    buf = span.buf.subarray(offsetInSpan, Math.min(span.buf.length, offsetInSpan + BLOCK_WINDOW));
+    if (buf.length < 16) buf = await read(from, from + BLOCK_WINDOW);
+  } else {
+    buf = await read(from, from + BLOCK_WINDOW);
+  }
   const found: Element[] = [];
   for (let offset = 0; offset < 8; offset++) {
     try {
@@ -131,7 +140,13 @@ async function block(read: RangeReader, clusterStart: number, cue: Cue, track: T
   }
   check(found.length === 1);
   const e = found[0]!;
-  if (e.end > buf.length) buf = Buffer.concat([buf, await read(from + buf.length, from + e.end)]);
+  if (e.end > buf.length) {
+    if (span && from >= span.start && from + e.end <= span.start + span.buf.length) {
+      buf = span.buf.subarray(from - span.start, from - span.start + e.end);
+    } else {
+      buf = Buffer.concat([buf, await read(from + buf.length, from + e.end)]);
+    }
+  }
   let payload: Buffer | undefined, duration = cue.duration;
   const parse = (b: Element) => {
     const t = vint(buf, b.data, false), flags = buf[b.data + t.length + 2]!;
@@ -199,7 +214,26 @@ export async function matroskaTextTrack(read: RangeReader, index: number, concur
     check(points.length > 0);
     const expected = tagList && track.uid > 0 ? frameCount(tagList, track.uid) : undefined;
     check(expected === undefined || expected === points.length);
-    const blocks = await pool(points, concurrency, cue => block(read, base + cue.cluster, cue, track));
+    // Coalesce nearby cue ranges (up to 60 KiB per span) to drastically cut HTTP Range requests to Plex.
+    const sorted = points.map(cue => ({ cue, from: base + cue.cluster + 5 + cue.relative })).sort((a, b) => a.from - b.from);
+    const spans: { start: number; end: number; cues: Cue[] }[] = [];
+    for (const item of sorted) {
+      const wantEnd = item.from + BLOCK_WINDOW;
+      const last = spans.at(-1);
+      if (last && item.from - last.end <= COALESCE_GAP && Math.max(last.end, wantEnd) - last.start <= MAX_COALESCED_SPAN) {
+        last.end = Math.max(last.end, wantEnd);
+        last.cues.push(item.cue);
+      } else {
+        spans.push({ start: item.from, end: wantEnd, cues: [item.cue] });
+      }
+    }
+    const grouped = await pool(spans, concurrency, async group => {
+      const buf = await read(group.start, group.end);
+      const out = [];
+      for (const cue of group.cues) out.push(await block(read, base + cue.cluster, cue, track, { start: group.start, buf }));
+      return out;
+    });
+    const blocks = grouped.flat();
     const ms = (t: number) => Math.round(t * scale / 1e6);
     blocks.sort((a, b) => a.start - b.start);
     if (track.format === 'srt') {

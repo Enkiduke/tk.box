@@ -121,10 +121,40 @@ export function parseXmltv(input: Buffer | string): XmlSnapshot {
 }
 
 const normalized = (s: string) => s.normalize('NFKC').toLocaleLowerCase('en').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const xmlChannelCounts = new WeakMap<XmlSnapshot, Map<string, number>>();
+function xmlIdCounts(xml: XmlSnapshot) {
+  let counts = xmlChannelCounts.get(xml);
+  if (!counts) {
+    counts = new Map();
+    for (const c of xml.channels) counts.set(c.id, (counts.get(c.id) ?? 0) + 1);
+    xmlChannelCounts.set(xml, counts);
+  }
+  return counts;
+}
+// Per-snapshot tvg-id index: count of channels sharing a tvg-id and their common non-empty station key (null if mixed or empty).
+const sourceTvgIndex = new WeakMap<readonly M3uChannel[], Map<string, { count: number; commonStation: string | null }>>();
+function tvgSiblings(sourceChannels: readonly M3uChannel[]) {
+  let index = sourceTvgIndex.get(sourceChannels);
+  if (!index) {
+    index = new Map();
+    for (const c of sourceChannels) {
+      if (!c.tvgId) continue;
+      const station = stackKey(c.name) || null;
+      const entry = index.get(c.tvgId);
+      if (!entry) index.set(c.tvgId, { count: 1, commonStation: station });
+      else {
+        entry.count++;
+        if (entry.commonStation !== station) entry.commonStation = null;
+      }
+    }
+    sourceTvgIndex.set(sourceChannels, index);
+  }
+  return index;
+}
 export type GuideMapping = { sourceId: string; feedId: string; channelId: string; xmlId: string; method: 'exact_id' | 'admin'; reviewedBy?: string; revision: number };
 export function resolveGuideMapping(scope: {sourceId: string; feedId: string; channelId: string}, channel: M3uChannel, sourceChannels: M3uChannel[], xml: XmlSnapshot, current?: GuideMapping): GuideMapping | undefined {
   if (current) {
-    const valid = current.sourceId === scope.sourceId && current.feedId === scope.feedId && current.channelId === scope.channelId && xml.channels.filter(c => c.id === current.xmlId).length === 1;
+    const valid = current.sourceId === scope.sourceId && current.feedId === scope.feedId && current.channelId === scope.channelId && xmlIdCounts(xml).get(current.xmlId) === 1;
     if (current.method === 'admin') return valid ? current : undefined;
   }
   const exactId = exactGuideId(channel, sourceChannels, xml);
@@ -135,12 +165,15 @@ export function resolveGuideMapping(scope: {sourceId: string; feedId: string; ch
 // each sports rematch, so it skips mappingCandidates' name suggestions, which normalize every guide name.
 function exactGuideId(channel: M3uChannel, sourceChannels: M3uChannel[], xml: XmlSnapshot) {
   if (!channel.tvgId) return undefined;
-  const station=stackKey(channel.name),siblings=sourceChannels.filter(c=>c.tvgId===channel.tvgId);
-  if(siblings.length>1&&(!station||siblings.some(c=>stackKey(c.name)!==station)))return undefined;
-  return xml.channels.filter(c => c.id === channel.tvgId).length === 1 ? channel.tvgId : undefined;
+  const entry = tvgSiblings(sourceChannels).get(channel.tvgId);
+  if (entry && entry.count > 1) {
+    const station = stackKey(channel.name);
+    if (!station || entry.commonStation !== station) return undefined;
+  }
+  return xmlIdCounts(xml).get(channel.tvgId) === 1 ? channel.tvgId : undefined;
 }
 export function mappingCandidates(channel: M3uChannel, sourceChannels: M3uChannel[], xml: XmlSnapshot) {
-  const counts = new Map<string, number>(); for (const c of xml.channels) counts.set(c.id, (counts.get(c.id) ?? 0) + 1);
+  const counts = xmlIdCounts(xml);
   const uniqueXml = xml.channels.filter(c => counts.get(c.id) === 1);
   return { exactId: exactGuideId(channel, sourceChannels, xml), suggestions: uniqueXml.filter(c => normalized(c.name) === normalized(channel.name)).map(c => ({ xmlId: c.id, reason: 'normalized_name', applied: false as const })) };
 }
@@ -148,7 +181,7 @@ export function approveMapping(input: { accountId: string; sourceId: string; fee
   requireThat(input.sourceId === scope.sourceId && input.feedId === scope.feedId, 'MAPPING_SCOPE', 'Cross-source guide mapping is not permitted.');
   requireThat(!current || (current.sourceId === input.sourceId && current.feedId === input.feedId && current.channelId === input.channelId), 'MAPPING_SCOPE', 'Existing mapping belongs to a different source/channel.');
   requireThat((current?.revision ?? 0) === input.expectedRevision, 'REVISION_CONFLICT', 'Mapping changed.', 409);
-  requireThat(xml.channels.filter(c => c.id === input.xmlId).length === 1, 'MAPPING_CONFLICT', 'XMLTV identity is missing or ambiguous.');
+  requireThat(xmlIdCounts(xml).get(input.xmlId) === 1, 'MAPPING_CONFLICT', 'XMLTV identity is missing or ambiguous.');
   return { sourceId: input.sourceId, feedId: input.feedId, channelId: input.channelId, xmlId: input.xmlId, method: 'admin', reviewedBy: input.accountId, revision: input.expectedRevision + 1 };
 }
 // "24/7 Marvel Movies" style channels loop one theme and rarely ship XMLTV; their name is the listing.

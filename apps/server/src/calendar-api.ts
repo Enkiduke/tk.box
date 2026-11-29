@@ -44,17 +44,28 @@ export function registerCalendar(app: FastifyInstance, plex: Pick<PlexAdapter, '
   // The title identity (the Plex index): each entry's rating key on this server.
   plexTitles?: Pick<PlexIndex, 'resolve'>) {
   const pictures = async (entries: Scheduled[]) => {
-    if (!tmdb) return;
-    const pending = entries.values();
-    await Promise.all(Array.from({length: Math.min(6, entries.length)}, async () => {
-      for (const entry of pending) {
+    if (!tmdb || !entries.length) return;
+    // Deduplicate TMDB lookups by (kind, tmdbId) so multiple episodes of one show share one fetch.
+    const byTitle = new Map<string, Scheduled[]>();
+    for (const entry of entries) {
+      const k = `${entry.kind === 'episode' ? 'tv' : 'movie'}:${entry.ids.tmdb}`;
+      const list = byTitle.get(k);
+      if (list) list.push(entry); else byTitle.set(k, [entry]);
+    }
+    const pending = byTitle.values();
+    await Promise.all(Array.from({length: Math.min(6, byTitle.size)}, async () => {
+      for (const group of pending) {
+        const first = group[0]!;
         // A movie's details as the library reads them; a show's as its refresh does (both cached).
-        const movie = await (entry.kind === 'episode' ? tmdb.get(`/tv/${entry.ids.tmdb}`, {append_to_response: 'external_ids,alternative_titles'})
-          : tmdb.get(`/movie/${entry.ids.tmdb}`, {append_to_response: 'alternative_titles,release_dates,external_ids'})).catch(() => undefined) as
+        const movie = await (first.kind === 'episode' ? tmdb.get(`/tv/${first.ids.tmdb}`, {append_to_response: 'external_ids,alternative_titles'})
+          : tmdb.get(`/movie/${first.ids.tmdb}`, {append_to_response: 'alternative_titles,release_dates,external_ids'})).catch(() => undefined) as
           {poster_path?: string | null; backdrop_path?: string | null; overview?: string} | undefined;
-        entry.posterUrl = tmdbImage(movie?.poster_path, 'w500');
-        entry.backdropUrl = tmdbImage(movie?.backdrop_path, 'w1280');
-        if (movie?.overview) entry.summary = movie.overview;
+        const poster = tmdbImage(movie?.poster_path, 'w500'), backdrop = tmdbImage(movie?.backdrop_path, 'w1280');
+        for (const entry of group) {
+          entry.posterUrl ??= poster;
+          entry.backdropUrl ??= backdrop;
+          if (movie?.overview && !entry.summary) entry.summary = movie.overview;
+        }
       }
     }));
   };
@@ -71,21 +82,11 @@ export function registerCalendar(app: FastifyInstance, plex: Pick<PlexAdapter, '
     const upstreamStart = new Date(start - dayMs).toISOString(), upstreamEnd = new Date(end + dayMs).toISOString();
     const sources: CalendarPage['sources'] = {Library: library ? 'ready' : 'disconnected'};
     const scheduled = library?.calendar(upstreamStart.slice(0, 10), upstreamEnd.slice(0, 10));
-    const movies = async () => {
-      if (!scheduled) return [];
-      const rows = libraryMovieEntries(scheduled.movies, upstreamStart.slice(0, 10), upstreamEnd.slice(0, 10));
-      await pictures(rows);
-      return rows;
-    };
-    const shows = async () => {
-      if (!scheduled) return [];
-      const rows = libraryEpisodeEntries(scheduled.episodes);
-      await pictures(rows);
-      return rows;
-    };
-    const feeds = await Promise.all([movies(), shows()]);
+    const allEntries: Scheduled[] = scheduled
+      ? [...libraryMovieEntries(scheduled.movies, upstreamStart.slice(0, 10), upstreamEnd.slice(0, 10)), ...libraryEpisodeEntries(scheduled.episodes)]
+      : [];
     const unique = new Map<string, Scheduled>();
-    for (const entry of feeds.flat()) {
+    for (const entry of allEntries) {
       const local = entry.airTime ? localDay.format(new Date(entry.airTime)) : entry.day;
       if (local < from || local >= to) continue;
       const previous = unique.get(entry.key);
@@ -141,7 +142,7 @@ export function registerCalendar(app: FastifyInstance, plex: Pick<PlexAdapter, '
         for (const entry of season) entry.episodeLabel = labels?.get(entry.episode!);
       }
     });
-    await Promise.all([...availability, ...episodeLabels]);
+    await Promise.all([pictures([...unique.values()]), ...availability, ...episodeLabels]);
     const dates = [...unique.values()].sort((a, b) => a.day.localeCompare(b.day) || (a.airTime ?? '').localeCompare(b.airTime ?? '') ||
       a.title.localeCompare(b.title) || (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0))
       .map(({have: _, ...entry}) => entry);

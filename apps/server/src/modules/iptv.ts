@@ -73,7 +73,7 @@ export const iptvModule = defineModule({
       const policy = healthStore.policy(source.id);
       return [...refreshJob, { id: `iptv.checks.${source.id}`, label: `Check channels: ${source.name}`, area, section,
         schedule: () => policy.schedule ? { enabled: true, schedule: policy.schedule } : undefined, next: () => healthStore.nextDue(source.id),
-        status: () => ({ lastRun: healthStore.summary(source.id).lastChecked ?? undefined, running: health.active(source.id) > 0 }),
+        status: () => ({ lastRun: healthStore.lastChecked(source.id), running: health.active(source.id) > 0 }),
         run: () => { health.queueSource(source.id); } }];
     }));
     let timer: Repeating | undefined;

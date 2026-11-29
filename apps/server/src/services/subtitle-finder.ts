@@ -100,10 +100,11 @@ export class SubtitleFinder {
   }
 
   // A sidecar or an embedded English text track: recorded, true. Neither: recorded as missing, false.
-  private async local(path: string, signal?: AbortSignal) {
+  private async local(path: string, signal?: AbortSignal, skipProbeIfMissing = false) {
     const { store } = this.deps;
     const sidecar = await findSidecar(path, this.files.readdir);
     if (sidecar) { store.recordFile({ path, language: 'en', source: 'sidecar', subtitlePath: sidecar }); return true; }
+    if (skipProbeIfMissing && store.isMissing(path)) return false;
     const streams = await this.deps.probe(path, signal);
     if (streams.some(isEnglishText)) { store.recordFile({ path, language: 'en', source: 'embedded' }); return true; }
     store.markMissing(path);
@@ -237,7 +238,7 @@ export class SubtitleFinder {
     if (!recheck) {
       if (store.openJob(path)) return done();
 
-      try { if (await this.local(path, signal)) return done(); } catch (e) { return fail(`ffprobe: ${errorText(e)}`); }
+      try { if (await this.local(path, signal, true)) return done(); } catch (e) { return fail(`ffprobe: ${errorText(e)}`); }
     }
 
     const login = store.login();

@@ -1,19 +1,10 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import {api,ApiClientError} from './api.js';
 import {ErrorNotice,Icon,Loading} from './components.js';
 import {Panel} from './manage-ui.js';
 import {qualityTiers} from '../../../packages/contracts/src/playback.js';
-import {ACTIVITY_REFRESH_MS,activityElapsed,activityPosition,formatActivityTime,useActivityClock,type ActivityTiming} from './activity-time.js';
+import {ACTIVITY_IDLE_MS,ACTIVITY_REFRESH_MS,activityElapsed,activityPosition,formatActivityTime,useActivityClock,useSharedActivity,type ActivitySource as Source,type ActivityStream as Stream} from './activity-time.js';
 import './activity.css';
-
-type Source={videoCodec?:string;audioCodec?:string;width?:number;height?:number;container?:string;bitrateKbps?:number};
-type Media={title:string;type:string;year?:number;show?:string;album?:string;season?:number;episode?:number;durationMs?:number;posterId?:string};
-// `plex` rows are other Plex apps' streams, read from Plex; they carry Plex's own video and audio descriptions.
-type Stream=ActivityTiming&{id:string;kind:'vod'|'live'|'custom'|'plex';user:string;client:string;ip:string;local:boolean;startedAt?:number;delivery:'direct'|'remux'|'transcode';
-  canStop:boolean;video?:string;audio?:string;speed?:number;live?:boolean;
-  quality?:string;target?:{maxHeight?:number;maxBitrateKbps?:number};rateKbps:number;source?:Source;channelId?:string;channel?:{name:string;number:number};
-  media?:Media;program?:string;behindLiveMs?:number};
-type View={streams:Stream[];transcodes:number;bandwidthKbps:number;wanBandwidthKbps:number;plexError?:string};
 
 const delivery={direct:'Direct play',remux:'Direct stream',transcode:'Transcode'} as const;
 const kinds={vod:'Library',live:'Live TV',custom:'Custom channel',plex:'Plex app'} as const;
@@ -24,26 +15,22 @@ const codec=(c?:string)=>c?.toUpperCase();
 const qualityName=(q?:string)=>{const tier=qualityTiers.find(t=>t.id===q);return tier?`${tier.height}p · ${mbps(tier.bitrateKbps)}`:q==='original'?'Original':'Auto';};
 const clock=new Intl.DateTimeFormat(undefined,{timeStyle:'short'});
 
-// What everyone is watching right now, in tk.box (library, IPTV, custom channels) and in any other Plex app,
-// re-read every few seconds while the page is visible. Admin › Activity keeps it on every tab for the count.
-export function useLiveActivity() {
-  const [view,setView]=useState<View&{receivedAt:number}>(),[error,setError]=useState<string>(),[version,setVersion]=useState(0);
-  const now=useActivityClock(!!view?.streams.length);
-  useEffect(()=>{
-    let live=true;
-    const load=()=>api<View>('/admin/activity').then(v=>{if(live){setView({...v,receivedAt:Date.now()});setError(undefined);}},(e:ApiClientError)=>{if(live)setError(e.message);});
-    void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},ACTIVITY_REFRESH_MS);
-    return()=>{live=false;window.clearInterval(timer);};
-  },[version]);
+// What everyone is watching right now, shared with HeaderStreams so both don't poll /admin/activity separately.
+// Polls at 5s on Now Playing and 15s on history tabs; the 1s playback clock stays isolated inside NowPlaying.
+export function useLiveActivity(fast=true) {
+  const {view,error:pollError,reload}=useSharedActivity(fast?ACTIVITY_REFRESH_MS:ACTIVITY_IDLE_MS);
+  const [actionError,setActionError]=useState<string>();
   const summary=view&&(view.streams.length
     ?`${view.streams.length} ${view.streams.length===1?'stream':'streams'}${view.transcodes?` · ${view.transcodes} transcoding`:''} · ${mbps(view.bandwidthKbps)}${view.wanBandwidthKbps?` (${mbps(view.wanBandwidthKbps)} WAN)`:''}`
     :'Nothing playing');
-  return {view,error,setError,now,elapsedMs:view?activityElapsed(now,view.receivedAt):0,summary,reload:()=>setVersion(v=>v+1)};
+  return {view,error:actionError??pollError,setError:setActionError,summary,reload:()=>{setActionError(undefined);reload();}};
 }
 export type LiveActivity=ReturnType<typeof useLiveActivity>;
 
 export function NowPlaying({live}:{live:LiveActivity}) {
-  const {view,error,now,elapsedMs,reload,setError}=live;
+  const {view,error,reload,setError}=live;
+  const now=useActivityClock(!!view?.streams.length);
+  const elapsedMs=view?activityElapsed(now,view.receivedAt):0;
   return <>
     {error&&<ErrorNotice message={error} retry={reload}/>}
     {view?.plexError&&<p className="notice">{view.plexError}</p>}

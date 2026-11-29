@@ -46,7 +46,7 @@ export function ActivityPage({ params }: { params: URLSearchParams }) {
   const filter = new URLSearchParams({ days });
   if (source) filter.set('source', source);
   const set: Change = change => replaceRoute(route(params, change));
-  const live = useLiveActivity();
+  const live = useLiveActivity(tab === 'now');
   return <>
     <SectionHead title="Activity" description={live.summary}>
       {tab !== 'now' && <div className="activity-filters">

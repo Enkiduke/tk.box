@@ -79,6 +79,17 @@ async function atomicWrite(path: string, data: Buffer | string) {
   try { await rename(temporary, path); } catch (e) { await unlink(temporary).catch(() => {}); throw e; }
 }
 const exists = (path: string) => stat(path).then(() => true, () => false);
+const FS_CONCURRENCY = 32;
+const THUMB_TOUCH_MS = 86_400_000;
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; results[i] = await fn(items[i]!); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
 
 export class ArtworkFiles {
   private pending?: Promise<Record<string, Pending>>;
@@ -152,11 +163,14 @@ export class ArtworkFiles {
   private async folders() {
     const listed = await Promise.all(CATEGORIES.map(async cat => (await readdir(join(this.root, cat), { withFileTypes: true }).catch(() => []))
       .filter(e => e.isDirectory()).map(e => ({ cat, name: e.name, folder: join(this.root, cat, e.name), id: `${cat}/${e.name}` }))));
-    const found = await Promise.all(listed.flat().map(async f => { const info = await stat(f.folder).catch(() => undefined); return info && { ...f, at: info.mtimeMs }; }));
+    const found = await mapLimit(listed.flat(), FS_CONCURRENCY, async f => { const info = await stat(f.folder).catch(() => undefined); return info && { ...f, at: info.mtimeMs }; });
     return found.filter(f => !!f);
   }
   async titles(): Promise<TitleRow[]> {
-    const rows = await Promise.all((await this.folders()).map(async ({ cat, name, folder, id, at }): Promise<TitleRow> => {
+    const folders = await this.folders();
+    const present = new Set(folders.map(f => f.id));
+    for (const id of this.rows.keys()) if (!present.has(id)) this.rows.delete(id);
+    const rows = await mapLimit(folders, FS_CONCURRENCY, async ({ cat, name, folder, id, at }): Promise<TitleRow> => {
         const hit = this.rows.get(id);
         if (hit && hit.at === at) return hit.row;
         const [meta, names] = await Promise.all([this.meta(folder), readdir(folder)]), title = String(meta.title || name);
@@ -167,7 +181,7 @@ export class ArtworkFiles {
           thumb: cover ? await this.url(join(folder, cover), `${id}/${cover}`, 300) : null };
         this.rows.set(id, { at, row });
         return row;
-    }));
+    });
     return rows.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
   }
   // A title's folder by its Plex ID: where it was found before, when that folder still says so; else every folder's ID,
@@ -175,14 +189,14 @@ export class ArtworkFiles {
   async find(ratingKey: string) {
     for (const [id, hit] of this.keys)
       if (hit.key === ratingKey && String((await this.meta(this.path(id, [2]))).rating_key ?? '') === ratingKey) return { id };
-    const all = await Promise.all((await this.folders()).map(async f => ({ ...f, at: (await stat(join(f.folder, '.artwork.json')).catch(() => undefined))?.mtimeMs ?? 0 })));
-    const keys = await Promise.all(all.map(async ({ folder, id, at }) => {
+    const all = await mapLimit(await this.folders(), FS_CONCURRENCY, async f => ({ ...f, at: (await stat(join(f.folder, '.artwork.json')).catch(() => undefined))?.mtimeMs ?? 0 }));
+    const keys = await mapLimit(all, FS_CONCURRENCY, async ({ folder, id, at }) => {
       const hit = this.keys.get(id);
       if (hit && hit.at === at) return hit.key;
       const meta = await this.meta(folder), key = meta.rating_key ? String(meta.rating_key) : null;
       this.keys.set(id, { at, key });
       return key;
-    }));
+    });
     const present = new Set(all.map(f => f.id));
     for (const id of this.keys.keys()) if (!present.has(id)) this.keys.delete(id);
     const at = keys.indexOf(ratingKey);
@@ -266,9 +280,14 @@ export class ArtworkFiles {
     const key = sha256(`${rel}|${info.mtimeNs}|${info.size}|${width}`);
     for (const [suffix, type] of [['.jpg', 'image/jpeg'], ['.png', 'image/png']] as const) {
       const cached = join(this.cache, 'thumbs', key + suffix);
+      const cachedInfo = await stat(cached).catch(() => undefined);
+      if (!cachedInfo?.isFile()) continue;
       const bytes = await readFile(cached).catch(() => undefined);
-      // Still in use, so the engine's cache pruning keeps it
-      if (bytes) { const now = new Date(); await utimes(cached, now, now).catch(() => {}); return { key, bytes, type }; }
+      // Still in use, so the engine's cache pruning keeps it; touch at most once a day (TTL is 30 days).
+      if (bytes) {
+        if (Date.now() - cachedInfo.mtimeMs > THUMB_TOUCH_MS) { const now = new Date(); await utimes(cached, now, now).catch(() => {}); }
+        return { key, bytes, type };
+      }
     }
     return { key, bytes: undefined, type: undefined };
   }

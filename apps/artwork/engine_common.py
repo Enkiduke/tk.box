@@ -558,10 +558,13 @@ class Plex:
 
     def show_resolution(self, rating_key):
         """Plex has no resolution on a series; use the best one among its episodes."""
-        if str(rating_key) in self.resolutions:  # Its episodes were already listed in this run
-            return self.resolutions[str(rating_key)]
+        key = str(rating_key)
+        if key in self.resolutions:  # Its episodes were already listed in this run
+            return self.resolutions[key]
         leaves = self.xml(f"/library/metadata/{rating_key}/allLeaves", {"X-Plex-Container-Start": 0, "X-Plex-Container-Size": 500})
-        return best_resolution(m.get("videoResolution") for m in leaves.iter("Media"))
+        resolution = best_resolution(m.get("videoResolution") for m in leaves.iter("Media"))
+        self.resolutions[key] = resolution
+        return resolution
 
     def photos(self, rating_key, endpoint):
         """Images Plex itself lists for an item ("posters" or "arts" for backdrops): its agents' and anything uploaded."""
@@ -810,6 +813,13 @@ class Metadata:
             if self.pool is None:
                 self.pool = ThreadPoolExecutor(max_workers=6)
         return list(self.pool.map(self.http.times.carry(function), items))
+
+    def close(self):
+        """Shut down the lazily created worker pool so --batch processes do not leak threads across jobs."""
+        with self.pool_lock:
+            pool, self.pool = self.pool, None
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     def tmdb(self, path, *, stale=None, **params):
         key = self.keys.get("tmdb_key")

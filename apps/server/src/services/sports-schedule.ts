@@ -118,11 +118,14 @@ export class SportsSchedule {
         if (this.closed) return;
         try { this.store.saveLogo(key, url, await this.image(url)); } catch { this.log('league logo unavailable', { league: key }); }
       }
-      if (this.stale || Date.now() - this.lastMatch >= 5 * MINUTE) this.match();
+      const matched = this.stale || Date.now() - this.lastMatch >= 5 * MINUTE;
+      if (matched) this.match();
       // Every minute: number what just went live or is starting soon, release what ended, check what appeared.
       for (const source of sources) {
-        const synced = this.iptv.syncNumbers(source.id);
-        if (synced.numbered || synced.released) this.log('sports channels updated', { sourceId: source.id, ...synced });
+        if (!matched) {
+          const synced = this.iptv.syncNumbers(source.id);
+          if (synced.numbered || synced.released) this.log('sports channels updated', { sourceId: source.id, ...synced });
+        }
         this.health?.queueEvents(source.id);
       }
       this.pump();

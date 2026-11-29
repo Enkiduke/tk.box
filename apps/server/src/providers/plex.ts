@@ -14,7 +14,7 @@ import { readPlexUsers } from './plex-users.js';
 export type ExploreLibraryTitle = Pick<CatalogItem,'title'|'year'|'genres'|'addedAt'|'tmdbId'> & {kind:'movie'|'show'};
 export type ExploreWatchedTitle = ExploreLibraryTitle & {tmdbId:number};
 // Plex dates are seconds since 1970.
-export type PlexAvailability = {titles:{kind:'movie'|'show';ratingKey:string;section?:string;tmdbId?:number;tvdbId?:number;addedAt?:number}[];seasons:{showKey:string;season:number;addedAt?:number;ratingKey?:string}[];complete:boolean};
+export type PlexAvailability = {titles:{kind:'movie'|'show';ratingKey:string;section?:string;tmdbId?:number;tvdbId?:number;addedAt?:number;updatedAt?:number;leafCount?:number}[];seasons:{showKey:string;season:number;addedAt?:number;updatedAt?:number;leafCount?:number;ratingKey?:string}[];complete:boolean};
 // A collection in a Plex library, for Clean Up's Leaving Soon collection.
 export type PlexSectionCollection = {ratingKey:string;title:string;smart:boolean;addedAt?:number};
 export type ExploreLocalWatch = ExploreWatchedTitle & {lastViewedAt:number};
@@ -347,23 +347,31 @@ export class PlexAdapter {
     const ids = viewerCopies(grant, copies);
     if (!ids.length) return Promise.resolve([]);
     return this.remembered<CalendarMedia[]>(`calendar:${tokenScope(grant)}:${kind}:${ids.join(',')}`, async () => {
-      const media: CalendarMedia[] = [];
-      for (const id of ids) {
-        const found = await this.catalogNode(grant, id).catch(error => {
-          if (error instanceof AppError && (error.status === 403 || error.status === 404)) return undefined;
-          throw error;
-        });
-        if (!found || found.node.type !== kind) continue;
-        const {node, section} = found, {posterUrl, backdropUrl} = catalogDto(node, section);
-        if (kind === 'movie') return [{id, posterUrl, backdropUrl}];
-        const episodes = await this.leaves(grant, `/library/metadata/${id}/allLeaves`, section);
-        for (const episode of episodes) {
-          if (episode.type === 'episode' && episode.grandparentRatingKey === id && episode.parentIndex !== undefined && episode.index !== undefined) {
-            media.push({id: episode.ratingKey, showId: id, posterUrl, backdropUrl, season: episode.parentIndex, episode: episode.index});
+      const resolved: (CalendarMedia[] | undefined)[] = new Array(ids.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < ids.length) {
+          const i = next++, id = ids[i]!;
+          const found = await this.catalogNode(grant, id).catch(error => {
+            if (error instanceof AppError && (error.status === 403 || error.status === 404)) return undefined;
+            throw error;
+          });
+          if (!found || found.node.type !== kind) continue;
+          const {node, section} = found, {posterUrl, backdropUrl} = catalogDto(node, section);
+          if (kind === 'movie') { resolved[i] = [{id, posterUrl, backdropUrl}]; continue; }
+          const episodes = await this.leaves(grant, `/library/metadata/${id}/allLeaves`, section, { excludeElements: 'Media,Role,Director,Writer,Country,Guid,Collection,Producer,Genre,Similar,Field' });
+          const out: CalendarMedia[] = [];
+          for (const episode of episodes) {
+            if (episode.type === 'episode' && episode.grandparentRatingKey === id && episode.parentIndex !== undefined && episode.index !== undefined) {
+              out.push({id: episode.ratingKey, showId: id, posterUrl, backdropUrl, season: episode.parentIndex, episode: episode.index});
+            }
           }
+          resolved[i] = out;
         }
-      }
-      return media;
+      };
+      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+      if (kind === 'movie') return resolved.find(r => r?.length) ?? [];
+      return resolved.flatMap(r => r ?? []);
     });
   }
   async metadata(grant: PlexGrant, ratingKey: string, options: { markers?: boolean } = {}) {
@@ -382,8 +390,20 @@ export class PlexAdapter {
   private remembered<T>(key:string,read:()=>Promise<T>,ttl=60000,now=Date.now()):Promise<T> {
     return this.nodes.remember(key,ttl,read,now);
   }
-  // Drops remembered metadata (after artwork or cleanup jobs change the library).
-  forgetMetadata() {this.nodes.clear();}
+  // Drops remembered metadata (scoped to what changed so unrelated expensive caches survive).
+  forgetMetadata(by?: 'artwork' | 'cleanup') {
+    if (by === 'artwork') {
+      this.nodes.deleteWhere(key => key.startsWith('item:') || key.startsWith('collection:') || key.startsWith('collections:') || key.startsWith('genre-art:'));
+    } else if (by === 'cleanup') {
+      this.nodes.deleteWhere(key => !key.startsWith('genre-art:'));
+    } else {
+      this.nodes.clear();
+    }
+  }
+  // Drops caches affected by a single title's file import or removal, keeping genre-art and collections intact.
+  forgetTitleChanges() {
+    this.nodes.deleteWhere(key => key.startsWith(SORTED_INDEX) || key.startsWith('item:') || key.startsWith('calendar:'));
+  }
   // Drops remembered sort indexes (after Plex reports a finished library scan or newly processed titles).
   forgetIndexes() {this.nodes.deleteWhere(key=>key.startsWith(SORTED_INDEX));}
   private async catalogNode(grant:PlexGrant,id:string,includeGuids=false) {
@@ -603,11 +623,11 @@ export class PlexAdapter {
         const {job,nodes}=r.value;
         for(const node of nodes){
           if(job.type==='3'){
-            if(node.type==='season'&&node.parentRatingKey&&node.index!==undefined&&(node.leafCount??1)>0)result.seasons.push({showKey:node.parentRatingKey,season:node.index,addedAt:node.addedAt,ratingKey:node.ratingKey});
+            if(node.type==='season'&&node.parentRatingKey&&node.index!==undefined&&(node.leafCount??1)>0)result.seasons.push({showKey:node.parentRatingKey,season:node.index,addedAt:node.addedAt,...(node.updatedAt?{updatedAt:node.updatedAt}:{}),...(node.leafCount!==undefined?{leafCount:node.leafCount}:{}),ratingKey:node.ratingKey});
             continue;
           }
           const {tmdbId,tvdbId}=catalogDto(node,job.library.key);
-          if(node.type==='movie'||node.type==='show')result.titles.push({kind:node.type,ratingKey:node.ratingKey,section:job.library.key,...(tmdbId?{tmdbId}:{}),...(tvdbId?{tvdbId}:{}),...(node.addedAt?{addedAt:node.addedAt}:{})});
+          if(node.type==='movie'||node.type==='show')result.titles.push({kind:node.type,ratingKey:node.ratingKey,section:job.library.key,...(tmdbId?{tmdbId}:{}),...(tvdbId?{tvdbId}:{}),...(node.addedAt?{addedAt:node.addedAt}:{}),...(node.updatedAt?{updatedAt:node.updatedAt}:{}),...(node.leafCount!==undefined?{leafCount:node.leafCount}:{})});
         }
       }
     }
@@ -871,8 +891,21 @@ export class PlexAdapter {
         title=`${match.title} ${library.type==='movie'?'movies':'shows'}`;path=`/library/sections/${section}/all`;
         Object.assign(params,{type:library.type==='movie'?'1':'2',genre:match.id,sort:'titleSort:asc'});
       }
-      for(const leaf of await this.leaves(grant,path,section,params)) {
-        if(leaf.type==='show')for(const episode of await this.leaves(grant,`/library/metadata/${leaf.ratingKey}/allLeaves`,section))this.pushMedia(items,episode);
+      const top = await this.leaves(grant,path,section,params);
+      const showLeaves = top.filter(l => l.type === 'show');
+      const episodesByShow = new Map<string, Leaf[]>();
+      if (showLeaves.length) {
+        let next = 0;
+        const worker = async () => {
+          while (next < showLeaves.length) {
+            const leaf = showLeaves[next++]!;
+            episodesByShow.set(leaf.ratingKey, await this.leaves(grant, `/library/metadata/${leaf.ratingKey}/allLeaves`, section));
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, showLeaves.length) }, worker));
+      }
+      for(const leaf of top) {
+        if(leaf.type==='show')for(const episode of episodesByShow.get(leaf.ratingKey)??[])this.pushMedia(items,episode);
         else this.pushMedia(items,leaf);
       }
       return {root:{id,type:collection?'collection':'genre',title},items};
@@ -889,7 +922,7 @@ export class PlexAdapter {
       const url=new URL(path,this.config.PLEX_URL);
       for(const [k,v] of Object.entries(params))url.searchParams.set(k,v);
       url.searchParams.set('X-Plex-Container-Start',String(offset));url.searchParams.set('X-Plex-Container-Size','200');
-      url.searchParams.set('excludeElements','Role,Director,Writer,Country,Guid,Collection,Producer,Genre,Similar,Field');
+      if(!('excludeElements' in params))url.searchParams.set('excludeElements','Role,Director,Writer,Country,Guid,Collection,Producer,Genre,Similar,Field');
       const container=leafContainer.parse(await this.json(url,grant.serverToken)).MediaContainer;
       for(const leaf of container.Metadata) {
         requireThat((leaf.librarySectionID??container.librarySectionID??section)===section,'PLEX_ACCESS_DENIED','Plex returned media outside the library.',403);
