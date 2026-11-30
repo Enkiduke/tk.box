@@ -10,7 +10,7 @@ export const catalogNode=z.object({
   parentRatingKey:identifier.optional(),grandparentRatingKey:identifier.optional(),parentTitle:z.string().optional(),grandparentTitle:z.string().optional(),
   index:z.number().int().nonnegative().optional(),parentIndex:z.number().int().nonnegative().optional(),
   leafCount:z.number().int().nonnegative().optional(),viewedLeafCount:z.number().int().nonnegative().optional(),
-  contentRating:z.string().optional(),rating:z.number().optional(),addedAt:z.number().optional(),updatedAt:z.number().optional(),Genre:z.array(z.object({tag:z.string()})).optional(),
+  contentRating:z.string().optional(),rating:z.number().optional(),userRating:z.number().min(0).max(10).optional().catch(undefined),addedAt:z.number().optional(),updatedAt:z.number().optional(),Genre:z.array(z.object({tag:z.string()})).optional(),
   Image:z.array(z.object({type:z.string().max(40),url:z.string().max(500)})).max(20).optional(),
   // Detail-only extras. A malformed one is dropped rather than failing the whole item.
   Rating:z.array(z.object({image:z.string().max(200),value:z.coerce.number(),type:z.string().max(20).optional()})).max(20).optional().catch(undefined),

@@ -22,7 +22,8 @@ function rows(db: import('better-sqlite3').Database) {
       const options = layout.ranking?.[id];
       let def;
       try { def = options && typeof options === 'object' ? legacyRowDef(id, options as never) : undefined; } catch { def = undefined; }
-      insert.run(`tmdb:${id}`, position++, off || layout.hiddenRows.includes(`tmdb:${id}`) ? 0 : 1, def && !sameRowDef(def, builtInRows[id]) ? JSON.stringify(def) : null);
+      insert.run(`tmdb:${id}`, position++, off || layout.hiddenRows.includes(`tmdb:${id}`) ? 0 : 1,
+        def && !sameRowDef(def, legacyRowDef(id)) && !sameRowDef(def, builtInRows[id]) ? JSON.stringify(def) : null);
     }
   }
   // Hidden Plex shelves keep their place among Plex's own until Admin › Explore places them.
@@ -39,5 +40,21 @@ export const exploreMigrations: Migration[] = [
       UPDATE explore_settings SET value=json_remove(value,'$.traktClientId','$.traktSecret') WHERE json_type(value,'$.traktClientId') IS NOT NULL OR json_type(value,'$.traktSecret') IS NOT NULL;` },
   // Seerr was replaced by tk.box's requests: its address and sealed key, the table's only contents, go.
   { name: 'drop-seerr', up: `DROP TABLE IF EXISTS explore_settings` },
-  { name: 'rows', up: rows }
+  { name: 'rows', up: rows },
+  {
+    name: 'personal-feedback',
+    up: `CREATE TABLE explore_dismissals(
+        account_id TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY(account_id, item_key)
+      ) WITHOUT ROWID;
+      CREATE TABLE explore_impressions(
+        account_id TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        shown_at INTEGER NOT NULL,
+        count INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY(account_id, item_key)
+      ) WITHOUT ROWID;`
+  }
 ];

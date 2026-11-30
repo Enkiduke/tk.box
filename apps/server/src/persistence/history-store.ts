@@ -93,7 +93,17 @@ export class HistoryStore {
         CASE WHEN json_extract(m.metadata,'$.type')='movie' THEN json_extract(m.metadata,'$.title') ELSE json_extract(m.metadata,'$.showTitle') END AS title,
         json_extract(m.metadata,'$.year') AS year,m.tmdb_id AS tmdb,s.started_at AS at
         FROM history_sessions s JOIN history_media m ON m.id=s.media_id
-        WHERE s.source IN ('vod','plex') AND s.watch_ms>0 AND m.server_id=? AND s.account_id=?)
+        WHERE s.source IN ('vod','plex') AND m.server_id=? AND s.account_id=?
+          AND (
+            s.watch_ms >= 300000
+            OR (
+              CAST(json_extract(m.metadata,'$.durationMs') AS REAL) > 0
+              AND (
+                s.watch_ms * 1.0 / CAST(json_extract(m.metadata,'$.durationMs') AS REAL) >= 0.25
+                OR s.position_ms * 1.0 / CAST(json_extract(m.metadata,'$.durationMs') AS REAL) >= 0.25
+              )
+            )
+          ))
       SELECT CASE WHEN type='movie' THEN 'movie' ELSE 'show' END AS kind,rk AS ratingKey,MAX(tmdb) AS tmdb,MAX(title) AS title,MIN(year) AS year,MAX(at) AS at,COUNT(*) AS plays
       FROM w WHERE rk IS NOT NULL AND type IN ('movie','episode') GROUP BY kind,rk ORDER BY at DESC LIMIT ?`)
       .all(serverId, account, limit) as { kind: 'movie' | 'show'; ratingKey: string; tmdb: number | null; title: string | null; year: number | null; at: number; plays: number }[];

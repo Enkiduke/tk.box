@@ -35,6 +35,7 @@ export function legacyRowDef(row: BuiltInRow, options?: ExploreRankingOptions): 
   const base: ExploreRowDef = builtInRows[row];
   const values = exploreRankingFor(row, options ? {[row]:options} : undefined) as ExploreRowRanking;
   let def: ExploreRowDef = {...base, signals:[]};
+  if (row === 'popular-streaming' && def.source.type === 'tmdb-discover') def = {...def, source:{...def.source, unreleased:true}};
   if (def.source.type === 'tmdb-trending') def = {...def, source:{...def.source, window:values.trendingDays === 1 ? 'day' : 'week'}};
   for (const old of exploreSignalsFor(row)) {
     const map = signals[old];

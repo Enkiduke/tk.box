@@ -308,6 +308,7 @@ export function ExploreDialog({item:start,admin,onClose,onOpen,onOpenRelated}:{i
   const requestNow=(extras?:RequestExtras)=>void run(async()=>{await api('/requests','POST',{kind:item.kind,tmdb:item.ids.tmdb,...extrasBody(extras)});invalidate('/explore/');invalidate('/requests/mine');},`Requested ${item.title}`);
   const startRequest=(extras?:RequestExtras)=>{if(!needsWindow){requestNow(extras);return;}setError('');setRequesting({extras});};
   const watchlist=(add:boolean)=>void run(async()=>{await api('/explore/watchlist','PUT',{plex:item.ids.plex,add});invalidate('/explore/details');invalidate(`/explore/rows/${encodeURIComponent('plex:watchlist')}`);},add?'Added to your Plex watchlist':'Removed from your Plex watchlist');
+  const dismiss=()=>void run(async()=>{await api('/explore/dismiss','POST',{key:`${item.kind}:tmdb:${item.ids.tmdb}`});invalidate('/explore/');onClose();},`Hid ${item.title} from recommendations`);
   const feedback=<>{error&&<ErrorNotice message={error} dismiss={()=>setError('')}/>}</>;
   return <Modal title={item.title} onClose={onClose} variant="media">
     <DialogNavBar title={item.title}/>
@@ -328,6 +329,7 @@ export function ExploreDialog({item:start,admin,onClose,onOpen,onOpenRelated}:{i
             {canRequest&&<RequestButton className={info?.libraryId&&onOpen?'secondary large':'primary large'} busy={busy} admin={admin} kind={item.kind} onRequest={startRequest}/>}
             <TrailerButton trailer={info?.trailer} title={item.title}/>
             {info?.watchlisted!==undefined&&item.ids.plex&&<button className="secondary large" aria-pressed={info.watchlisted} disabled={busy} onClick={()=>watchlist(!info.watchlisted)}><Icon name={info.watchlisted?'check':'star'}/>{info.watchlisted?'On Watchlist':'Watchlist'}</button>}
+            {item.ids.tmdb&&!info?.libraryId&&!status&&<button className="secondary large" disabled={busy} onClick={dismiss}><Icon name="close"/>Not interested</button>}
             {(details.loading&&!info||busy)&&<span className="spinner small-spinner" aria-label={busy?'Working':'Loading details'}/>}
           </div>
         </div>

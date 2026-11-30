@@ -17,7 +17,7 @@ export type ExploreWatchedTitle = ExploreLibraryTitle & {tmdbId:number};
 export type PlexAvailability = {titles:{kind:'movie'|'show';ratingKey:string;section?:string;tmdbId?:number;tvdbId?:number;addedAt?:number;updatedAt?:number;leafCount?:number}[];seasons:{showKey:string;season:number;addedAt?:number;updatedAt?:number;leafCount?:number;ratingKey?:string}[];complete:boolean};
 // A collection in a Plex library, for Clean Up's Leaving Soon collection.
 export type PlexSectionCollection = {ratingKey:string;title:string;smart:boolean;addedAt?:number};
-export type ExploreLocalWatch = ExploreWatchedTitle & {lastViewedAt:number};
+export type ExploreLocalWatch = ExploreWatchedTitle & {lastViewedAt:number; userRating?:number};
 // One of Plex's copies of a title (the Plex index's `copies`), and the library it is in.
 export type PlexCopy = {ratingKey:string;section?:string};
 // The rating keys of the copies in libraries the viewer can see (a copy with no known library is left to Plex to check).
@@ -754,22 +754,24 @@ export class PlexAdapter {
         if((watched.get(id)?.lastViewedAt??0)<lastViewedAt)watched.set(id,item);
       }
     }
-    const recent=[...watched.values()].sort((a,b)=>b.lastViewedAt-a.lastViewedAt||a.node.ratingKey.localeCompare(b.node.ratingKey)).slice(0,24);
+    const recent=[...watched.values()].sort((a,b)=>b.lastViewedAt-a.lastViewedAt||a.node.ratingKey.localeCompare(b.node.ratingKey)).slice(0,40);
     const titles:ExploreLocalWatch[]=[];
-    for(let i=0;i<recent.length&&titles.length<16;i+=2){
+    for(let i=0;i<recent.length&&titles.length<30;i+=2){
       const reads=await Promise.allSettled(recent.slice(i,i+2).map(async ({node,libraryId,lastViewedAt})=>{
         const kind=node.type==='movie'?'movie':'show';
         const parent=kind==='show'?await this.catalogNode(grant,node.grandparentRatingKey!,true):undefined;
         if(parent&&(parent.section!==libraryId||parent.node.type!=='show'))return;
-        const {title,year,genres,tmdbId}=catalogDto(parent?.node??node,libraryId);
-        if(tmdbId)return {kind,title,year,genres,tmdbId,lastViewedAt} satisfies ExploreLocalWatch;
+        const target=parent?.node??node;
+        const {title,year,genres,tmdbId}=catalogDto(target,libraryId);
+        const userRating=target.userRating;
+        if(tmdbId)return {kind,title,year,genres,tmdbId,lastViewedAt,...(userRating!==undefined?{userRating}:{})} satisfies ExploreLocalWatch;
       }));
       for(const read of reads)if(read.status==='fulfilled'&&read.value){
         const title=read.value;
         if(!titles.some(t=>t.kind===title.kind&&t.tmdbId===title.tmdbId))titles.push(title);
       }
     }
-    return titles.slice(0,16);
+    return titles.slice(0,30);
   }
   // Season and show cards grouped from episodes carry no description, so they take the series' own. A show that
   // can't be read keeps its card without one.

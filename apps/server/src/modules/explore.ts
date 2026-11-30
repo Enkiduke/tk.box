@@ -32,8 +32,9 @@ export const exploreModule = defineModule({
       return server ? watchHistory.watches(server, { account, seasons: false }).flatMap(({ scope, account: _, ...w }) => scope === 'season' ? [] : [{ kind: scope, ...w }]) : [];
     };
     const store = new ExploreStore(db);
-    const { forget } = registerExplore(routes, plex, store, accountToken, tmdb, requests, transports, watches, plexTitles);
+    const { forget, forgetPersonal } = registerExplore(routes, plex, store, accountToken, tmdb, requests, transports, watches, plexTitles);
     bus.on('requests.changed', forget);
+    bus.on('session.ended', ({ accountId, kind }) => { if (kind === 'vod') forgetPersonal(accountId); });
     return { api: { store } };
   }
 });

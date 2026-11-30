@@ -74,7 +74,7 @@ export const exploreSignals = {
     applies:s => shows(s) && is('tmdb-discover', 'tmdb-trending', 'recommendations')(s)},
   freshness: {label:'Freshness', kind:'boost', hint:'Lift newer titles: full for the first period, then fading.',
     params:[pct('boost', 'Up to'), days('fullDays', 'Full for', 0, 1824), days('endDays', 'Gone by', 1, 1825)],
-    defaults:{boost:100, fullDays:182, endDays:1095}, neutral:{boost:0}, levels:[50, 100, 150], applies:is('recommendations')},
+    defaults:{boost:55, fullDays:182, endDays:1095}, neutral:{boost:0}, levels:[30, 55, 100], applies:is('recommendations')},
   popularity: {label:'TMDB popularity', kind:'boost', hint:'Lift titles with more engagement on TMDB.',
     params:[pct('strength', 'Up to')], defaults:{strength:25}, neutral:{strength:0}, levels:[10, 25, 50],
     applies:is('tmdb-discover', 'tmdb-trending', 'recommendations')},
@@ -104,7 +104,7 @@ export const exploreSignals = {
     params:[{id:'shownCap', label:'Most in first 20', unit:'titles', min:1, max:20, step:1}, {id:'rowCap', label:'Most in row', unit:'titles', min:1, max:60, step:1}],
     defaults:{shownCap:5, rowCap:15}, neutral:{}, applies:top},
   shuffle: {label:'Daily shuffle', kind:'order', hint:'Vary the order a little each day.', params:[pct('strength', 'Up to', 100)],
-    defaults:{strength:15}, neutral:{strength:0}, levels:[5, 15, 30], applies:is('recommendations')}
+    defaults:{strength:30}, neutral:{strength:0}, levels:[15, 30, 50], applies:is('recommendations')}
 } satisfies Record<string, ExploreSignalMeta>;
 export type ExploreSignalId = keyof typeof exploreSignals;
 export const exploreSignalIds = Object.keys(exploreSignals) as ExploreSignalId[];
@@ -174,26 +174,33 @@ const signal = (id: ExploreSignalId, params: Record<string, ExploreParamValue> =
 const personal = (kind: ExploreKind, mode: 'top' | 'because'): ExploreRowDef => normalizeRowDef({
   title:mode === 'top' ? `Top ${kind === 'movie' ? 'Movie' : 'Show'} Picks for You` : `Because You Watched · ${kind === 'movie' ? 'Movie' : 'Show'}`,
   source:{type:'recommendations', kind, mode},
-  signals:[signal('audience', {strength:40}), signal('freshness'), signal('genreAffinity'), signal('eraAffinity'), signal('matchPosition'),
+  signals:[
+    signal('minRating', {rating:6.0}), signal('minVotes', {votes:kind === 'movie' ? 50 : 30}),
+    ...(kind === 'show' ? [signal('newSeason', {boost:35, days:90})] : []),
+    signal('audience', {strength:40}), signal('freshness'), signal('genreAffinity'), signal('eraAffinity'), signal('matchPosition'),
     ...(mode === 'top' ? [signal('watchOrder'), signal('watchRecency'), signal('watchFrequency')] : []),
-    signal('variety'), ...(mode === 'top' ? [signal('spread')] : []), signal('shuffle')]
+    signal('variety'), ...(mode === 'top' ? [signal('spread')] : []), signal('shuffle')
+  ]
 });
 const upcoming = (kind: ExploreKind): ExploreRowDef => ({title:`Upcoming ${kind === 'movie' ? 'Movies' : 'Shows'}`, source:{type:'tmdb-upcoming', kind},
   signals:[signal('upcomingWithin'), signal('upcomingProximity')]});
 // tk.box's own rows, in their default order. Their ids are kept for each viewer's hidden rows.
 export const builtInRows = {
-  'popular-movies': {title:'Popular Movies', source:{type:'tmdb-discover', kind:'movie', sort:'popularity'}, signals:[]},
-  'popular-shows': {title:'Popular Shows', source:{type:'tmdb-discover', kind:'show', sort:'popularity'}, signals:[]},
+  'popular-movies': {title:'Popular Movies', source:{type:'tmdb-discover', kind:'movie', sort:'popularity'},
+    signals:[signal('minVotes', {votes:25}), signal('audience', {strength:20})]},
+  'popular-shows': {title:'Popular Shows', source:{type:'tmdb-discover', kind:'show', sort:'popularity'},
+    signals:[signal('minVotes', {votes:25}), signal('newSeason', {boost:25, days:90}), signal('audience', {strength:20})]},
   'top-movies': personal('movie', 'top'),
   'top-shows': personal('show', 'top'),
-  trending: {title:'Trending Now', source:{type:'tmdb-trending', kind:'both', window:'week'}, signals:[]},
+  trending: {title:'Trending Now', source:{type:'tmdb-trending', kind:'both', window:'week'},
+    signals:[signal('minVotes', {votes:25}), signal('audience', {strength:20})]},
   'because-movie': personal('movie', 'because'),
-  'popular-streaming': {title:'Popular on Streaming', source:{type:'tmdb-discover', kind:'both', sort:'popularity', streaming:true, unreleased:true}, signals:[]},
+  'popular-streaming': {title:'Popular on Streaming', source:{type:'tmdb-discover', kind:'both', sort:'popularity', streaming:true}, signals:[]},
   'because-show': personal('show', 'because'),
   'recent-streaming': {title:'Recently Released on Streaming', source:{type:'tmdb-discover', kind:'both', sort:'newest', streaming:true},
-    signals:[signal('releasedWithin', {days:180})]},
+    signals:[signal('minRating', {rating:5.5}), signal('minVotes', {votes:25}), signal('releasedWithin', {days:180})]},
   acclaimed: {title:'Critically Acclaimed New Releases', source:{type:'tmdb-discover', kind:'both', sort:'rating'},
-    signals:[signal('minRating', {rating:7.2}), signal('minVotes', {votes:50}), signal('releasedWithin', {days:365})]},
+    signals:[signal('minRating', {rating:7.2}), signal('minVotes', {votes:250}), signal('releasedWithin', {days:365}), signal('audience', {strength:30, priorVotes:250})]},
   'upcoming-movies': upcoming('movie'),
   'upcoming-shows': upcoming('show')
 } satisfies Record<string, ExploreRowDef>;

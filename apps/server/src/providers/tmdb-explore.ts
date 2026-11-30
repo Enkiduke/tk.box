@@ -3,7 +3,7 @@ import {num,type ExploreRowDef,type ExploreSignalId} from '../../../../packages/
 import {requireThat} from '../errors.js';
 import {TtlCache} from '../lib/ttl-cache.js';
 import {tmdbImage} from './explore-images.js';
-import {tmdbGenres} from './explore-genres.js';
+import {tmdbGenreIds, tmdbGenres} from './explore-genres.js';
 import type {TitleKind, TmdbTitles} from './tmdb-titles.js';
 import {boostAdded,boostScore,countsSeasons,dateRange,filterQuery,passesFilters,plan,releasedWithin,scoring,type Candidate,type Plan} from '../services/explore/signals.js';
 export type {Candidate} from '../services/explore/signals.js';
@@ -108,6 +108,35 @@ export class TmdbExplore {
   }
   async suggestions(type: TitleKind, id: number, similar = false, page = 1) {
     return (await this.titles(type, `/${type}/${id}/${similar ? 'similar' : 'recommendations'}`, page > 1 ? {page:String(page)} : {}, undefined, true)).items;
+  }
+  async meta(type: TitleKind, id: number): Promise<{ genres: string[]; language?: string } | undefined> {
+    try {
+      const data = await this.client.get(`/${type}/${id}`) as { genres?: { name?: unknown }[]; original_language?: unknown } | undefined;
+      if (!data) return undefined;
+      const genres = Array.isArray(data.genres) ? data.genres.flatMap(g => typeof g?.name === 'string' && g.name.trim() ? [g.name.trim()] : []) : [];
+      const language = typeof data.original_language === 'string' && data.original_language.trim() ? data.original_language.trim() : undefined;
+      return { genres, ...(language ? { language } : {}) };
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'CATALOG_UNAVAILABLE') return undefined;
+      throw error;
+    }
+  }
+  async discoverForTaste(type: TitleKind, opts: { genres: string[]; languages?: string[]; since: string; until: string; minVotes: number; minRating: number; page?: number }): Promise<Candidate[]> {
+    const field = type === 'movie' ? 'primary_release_date' : 'first_air_date';
+    const genreIds = tmdbGenreIds(opts.genres);
+    if (opts.genres.length && !genreIds.length) return [];
+    const params: Record<string, string> = {
+      include_adult: 'false',
+      sort_by: 'popularity.desc',
+      [`${field}.gte`]: opts.since,
+      [`${field}.lte`]: opts.until,
+      'vote_count.gte': String(opts.minVotes),
+      'vote_average.gte': String(opts.minRating),
+      ...(genreIds.length ? { with_genres: genreIds.join('|') } : {}),
+      ...(opts.languages?.length ? { with_original_language: opts.languages.join('|') } : {}),
+      ...(opts.page && opts.page > 1 ? { page: String(opts.page) } : {})
+    };
+    return (await this.titles(type, `/discover/${type}`, params, 12 * HOUR, true)).items;
   }
   // A title's name, for a Because You Watched row whose watched title came without one.
   async title(type: TitleKind, id: number) {

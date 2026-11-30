@@ -119,7 +119,13 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
     const found=tmdb?undefined:plexTitles.resolve({ratingKey}),tmdbId=tmdb??(found?.kind===kind&&found.season===undefined?found.tmdb:undefined);
     return tmdbId?[{kind,tmdbId,at,...(plays?{plays}:{}),...(title?{title}:{}),...(year?{year}:{})}]:[];
   });
-  const tmdb=new TmdbExplore(tmdbClient),personal=new ExploreRecommendations(plex,tmdb,{history,excluded:()=>requests.labels()}),titleDiscovery=new TmdbTitleDiscovery(tmdbClient,tmdb),people=new TmdbPeople(tmdbClient);
+  const tmdb=new TmdbExplore(tmdbClient),personal=new ExploreRecommendations(plex,tmdb,{
+    history,
+    excluded:()=>requests.labels(),
+    dismissed:accountId=>store.dismissed(accountId),
+    impressions:(accountId,now)=>store.recentImpressions(accountId,now),
+    recordImpressions:(accountId,keys,now)=>store.recordImpressions(accountId,keys,now)
+  }),titleDiscovery=new TmdbTitleDiscovery(tmdbClient,tmdb),people=new TmdbPeople(tmdbClient);
   const viewer=async(request:FastifyRequest)=>{const {hash,grant}=caller(request);return {grant,account:grant.accountId,token:accountToken(hash)};};
   async function streamingScope({region,provider,providers}:z.infer<typeof streamingQuery>) {
     const country=region??'US', catalog=await tmdb.providers(country), available=new Set(catalog.providers.map(p=>p.id));
@@ -167,9 +173,10 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
         const defs=wide?Object.fromEntries(Object.entries(personalDefs()).map(([id,d])=>[id,withViewerFilters(d,filter)])) as PersonalDefs:personalDefs();
         const result=(await personal.get(grant,tmdbClient.credentialGeneration(),token,defs,false,wide))[key.slice(5) as PersonalRow];
         if (!result) return {items:[],page:at,hasMore:false} satisfies ExplorePage;
-        // Labels are read again here, so a title requested since the day's suggestions were built drops out at once.
+        // Labels and dismissals are read again here, so a requested or dismissed title drops out at once.
         const {items}=await labelled({items:result.items.map(c=>c.item)});
-        return sliceExplore(result.items.map((c,index)=>({...c,item:items[index]!})).filter(c=>!c.item.status&&passes(c.item,filter)),at,result.title);
+        const hidden=store.dismissed(account);
+        return sliceExplore(result.items.map((c,index)=>({...c,item:items[index]!})).filter(c=>!c.item.status&&!hidden.has(c.item.key)&&passes(c.item,filter)),at,result.title);
       }
       const streaming=streamingRow?await streamingScope({region,provider,providers}):undefined;
       const {kind:mediaKind,...otherFilters}=filter;
@@ -305,6 +312,17 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
   });
   // Explore's Refresh button rebuilds the viewer's recommendations and Plex shelves.
   app.post('/api/v1/explore/refresh',{config:{access:'viewer',rateLimit:{max:30,timeWindow:60000}}},async request=>{const {account}=await viewer(request);cache.forget(account);personal.forget(account);return {status:'refreshed'};});
+  const dismissBody=z.object({key:z.string().regex(/^(?:movie|show):tmdb:[1-9]\d{0,9}$/)}).strict();
+  app.post('/api/v1/explore/dismiss',{config:{access:'viewer',rateLimit:{max:60,timeWindow:60000}}},async request=>{
+    const {key}=dismissBody.parse(request.body),{account}=await viewer(request);
+    store.dismiss(account,key);personal.forget(account);
+    return {dismissed:true};
+  });
+  app.delete('/api/v1/explore/dismiss',{config:{access:'viewer',rateLimit:{max:60,timeWindow:60000}}},async request=>{
+    const {key}=dismissBody.parse(request.body),{account}=await viewer(request);
+    store.undismiss(account,key);personal.forget(account);
+    return {dismissed:false};
+  });
   // Admin › Explore: every row in order, shown or not, Plex's shelves as the administrator sees them.
   app.get('/api/v1/admin/explore/rows',{config:{access:'admin'}},async request=>{
     const {hash,grant}=caller(request),token=accountToken(hash);
@@ -450,5 +468,5 @@ export function registerExplore(app:FastifyInstance,plex:PlexAdapter,store:Explo
       ...(matchedLibraryId?{matchedLibraryId}:{}),
       ...(watchlisted!==undefined?{watchlisted}:{}),...(state?{request:state}:{})};
   }
-  return {forget};
+  return {forget,forgetPersonal:(account:string)=>personal.forget(account)};
 }

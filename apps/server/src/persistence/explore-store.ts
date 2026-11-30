@@ -172,6 +172,39 @@ export class ExploreStore {
     if (!changes) throw new AppError('EXPLORE_ROW_MISSING', 'This Explore row is unavailable.', 404);
     this.audit(actor, 'explore_row_deleted', now, { key });
   }
+  dismiss(accountId: string, key: string, now = Date.now()): void {
+    this.db.prepare('INSERT INTO explore_dismissals(account_id,item_key,at) VALUES(?,?,?) ON CONFLICT(account_id,item_key) DO UPDATE SET at=excluded.at')
+      .run(accountId, key, now);
+  }
+  undismiss(accountId: string, key: string): void {
+    this.db.prepare('DELETE FROM explore_dismissals WHERE account_id=? AND item_key=?').run(accountId, key);
+  }
+  dismissed(accountId: string): Set<string> {
+    const rows = this.db.prepare('SELECT item_key AS key FROM explore_dismissals WHERE account_id=?').all(accountId) as { key: string }[];
+    return new Set(rows.map(r => r.key));
+  }
+  recentImpressions(accountId: string, now = Date.now(), windowMs = 14 * 86400000): Map<string, { shownAt: number; count: number }> {
+    const rows = this.db.prepare('SELECT item_key AS key,shown_at AS shownAt,count FROM explore_impressions WHERE account_id=? AND shown_at>=?')
+      .all(accountId, now - windowMs) as { key: string; shownAt: number; count: number }[];
+    return new Map(rows.map(r => [r.key, { shownAt: r.shownAt, count: r.count }]));
+  }
+  recordImpressions(accountId: string, keys: string[], now = Date.now()): void {
+    const uniqueKeys = [...new Set(keys)];
+    const upsert = this.db.prepare(
+      'INSERT INTO explore_impressions(account_id,item_key,shown_at,count) VALUES(?,?,?,1) ON CONFLICT(account_id,item_key) DO UPDATE SET shown_at=excluded.shown_at,count=count+1'
+    );
+    const pruneOld = this.db.prepare('DELETE FROM explore_impressions WHERE account_id=? AND shown_at<?');
+    const trimExcess = this.db.prepare(
+      `DELETE FROM explore_impressions WHERE account_id=? AND item_key NOT IN (
+        SELECT item_key FROM explore_impressions WHERE account_id=? ORDER BY shown_at DESC LIMIT 500
+      )`
+    );
+    this.db.transaction(() => {
+      for (const key of uniqueKeys) upsert.run(accountId, key, now);
+      pruneOld.run(accountId, now - 30 * 86400000);
+      trimExcess.run(accountId, accountId);
+    })();
+  }
   private audit(actor: string, event: string, at: number, detail: unknown) {
     this.db.prepare('INSERT INTO audit(actor,event,at,detail) VALUES(?,?,?,?)').run(actor, event, at, JSON.stringify(detail));
   }
