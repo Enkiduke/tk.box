@@ -1630,7 +1630,8 @@ class CLIAndHTTPTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             config = configured(layouts={"custom": {"width": 200, "height": 300}},
-                                collections=[{"name": "Empty", "library": "Movies", "type": "movie"}])
+                                collections=[{"name": "Empty", "library": "Movies", "type": "movie"}],
+                                airings={}, home_releases={"1538497": "2026-12-30"})
             path.write_text(json.dumps(config), encoding="utf-8")
             sp.read_config(path)  # Collection definitions aren't the artwork engine's to judge
             config["layouts"], config["collections"], config["workers"] = {}, [], 2
@@ -1644,7 +1645,7 @@ class CLIAndHTTPTests(unittest.TestCase):
             path = base / "config.json"
             for config in ({"workers": 0}, {"quality": "95"}, {"style": {"width": -1}},
                            {"style": {"grain_seed": -1}}, {"style": {"typo": 1}},
-                           {"plex": {"upload": "false"}}):
+                           {"plex": {"upload": "false"}}, {"home_releases": []}):
                 path.write_text(json.dumps(config), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     sp.read_config(path)
