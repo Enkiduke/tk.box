@@ -11,7 +11,7 @@ import { EARLY_COPIES, rank } from '../lib/quality.js';
 import { imdbNumber, inShowNumbering, normaliseTitle, parseRelease, type ParsedRelease, type ShowSeries, type ShowTitle } from '../lib/release-name.js';
 import { cleanSeasonMap, seasonClash, tmdbSeasonOf, tvdbSeasonOf, type ShowMatch } from '../lib/season-map.js';
 import { done, fail, retry, type Outcome, type QueueApi, type QueueItem, type HandlerContext } from './queue.js';
-import { beforeCinemas, episodeAiredAt, grabbedBeforeHome, homeReleaseDay, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
+import { beforeCinemas, episodeAiredAt, grabbedBeforeHome, homeReleaseDay, have as haveOf, type Have, episodeWanted, firstEpisodeSearchAt, firstSearchAt, followEpisodes, isOut, movieWanted, nextEpisodeSearchAt, nextSearchAt, pacificDay, parseScope, releaseChanged, scopeName, showEnded, unreleasedUndated,
   showScopes, type EpisodeFact, type ShowScope, type Wanted } from './wanted.js';
 import { findVideos, type LibraryImporter, type ShowImport } from './library-import.js';
 import { rarSets, unpack, unpackFolder } from './unpack.js';
@@ -1456,7 +1456,8 @@ export class Library {
     return state.seasons.map(season => {
       const episodes: ShowEpisodeView[] = (bySeason.get(season.season) ?? []).map(e => {
         const w = episodeWanted({ monitor: title.monitor, paused: false }, season.monitored, e, profile, now), grab = busy.get(`${e.season}:${e.episode}`);
-        return { episode: e.episode, ...(e.name ? { name: e.name } : {}), ...(e.airDate ? { airDate: e.airDate } : {}), aired: e.airAt !== undefined && e.airAt <= now,
+        const airDate = e.airDate ?? (e.airTime !== undefined ? pacificDay(e.airTime) : undefined);
+        return { episode: e.episode, ...(e.name ? { name: e.name } : {}), ...(airDate ? { airDate } : {}), aired: e.airAt !== undefined && e.airAt <= now,
           monitored: title.monitor !== 'none' && season.monitored && e.monitored, ...(e.file ? { file: { id: e.file.id, quality: e.file.quality, size: e.file.size } } : e.inPlex ? { plex: true } : {}),
           ...(w.wanted ? { wanted: w.why } : {}), ...(grab ? { grab } : {}), ...times(scopeName(e.season, e.episode)) };
       });

@@ -62,11 +62,11 @@ export class Tvmaze {
 }
 
 // TMDB's episodes with TVmaze's air time where both agree it's the same episode: the same season and number, and
-// TVmaze's day at most a day after TMDB's (TVmaze's day is the network's, TMDB's usually the US one) or up to a week
-// before it (a streamer's release ahead of the broadcast TMDB lists, as Paramount+ does on Friday for Sunday's
-// Showtime episode). Others get no `airTime`. Only `airTime` is written: when an episode counts as aired is
-// episodeAiredAt's call (services/wanted.ts).
-const DAY_MS = 86400000, EARLIER_BY = 7 * DAY_MS;
+// TVmaze's day at most a day after TMDB's (TVmaze's day is the network's, TMDB's usually the US one) or up to 180 days
+// before it (a streamer's release or full-season box-set drop ahead of the weekly broadcast TMDB lists, while still
+// guarding against wrong-season or year-off mismatches). Others get no `airTime`. Only `airTime` is written: when an
+// episode counts as aired is episodeAiredAt's call (services/wanted.ts).
+const DAY_MS = 86400000, EARLIER_BY = 180 * DAY_MS;
 export function withAirTimes<E extends { season: number; episode: number; airDate?: string; airTime?: number }>(episodes: readonly E[], airings: readonly TvmazeAiring[]): E[] {
   const byNumber = new Map(airings.map(a => [`${a.season}:${a.episode}`, a]));
   const day = (d: string) => Date.parse(`${d}T00:00:00Z`);

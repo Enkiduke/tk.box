@@ -569,14 +569,18 @@ export class LibraryStore {
   // the show, the episode, its exact air time where known, whether the show, its season and the episode are all
   // monitored, and whether tk.box has a file for it.
   calendarEpisodes(from: string, to: string) {
+    const fromMs = Date.parse(`${from}T00:00:00Z`), toMs = Date.parse(`${to}T00:00:00Z`) + 86_400_000;
     return (prepared(this.db, `SELECT t.*, e.season AS e_season, e.episode AS e_episode, e.name AS e_name, e.air_date AS e_air_date, e.air_time AS e_air_time,
         (t.monitor != 'none' AND COALESCE(s.monitored, 0) AND e.monitored) AS e_followed,
         EXISTS(SELECT 1 FROM library_file_episodes fe WHERE fe.title_id = t.id AND fe.season = e.season AND fe.episode = e.episode) AS has_file
       FROM library_episodes e JOIN library_titles t ON t.id = e.title_id LEFT JOIN library_seasons s ON s.title_id = e.title_id AND s.season = e.season
-      WHERE t.kind = 'show' AND e.air_date >= ? AND e.air_date <= ?
-      ORDER BY e.air_date, t.id, e.season, e.episode`)
-      .all(from, to) as (TitleRaw & { e_season: number; e_episode: number; e_name: string | null; e_air_date: string; e_air_time: number | null; e_followed: number; has_file: number })[])
-      .map(r => ({ show: title(r), season: r.e_season, episode: r.e_episode, ...opt('name', r.e_name), airDate: r.e_air_date, ...opt('airTime', r.e_air_time),
+      WHERE t.kind = 'show' AND (
+        (e.air_time IS NOT NULL AND e.air_time >= ? AND e.air_time < ?)
+        OR (e.air_time IS NULL AND e.air_date >= ? AND e.air_date <= ?)
+      )
+      ORDER BY COALESCE(e.air_time, unixepoch(e.air_date) * 1000), t.id, e.season, e.episode`)
+      .all(fromMs, toMs, from, to) as (TitleRaw & { e_season: number; e_episode: number; e_name: string | null; e_air_date: string | null; e_air_time: number | null; e_followed: number; has_file: number })[])
+      .map(r => ({ show: title(r), season: r.e_season, episode: r.e_episode, ...opt('name', r.e_name), airDate: r.e_air_date ?? new Date(r.e_air_time!).toISOString().slice(0, 10), ...opt('airTime', r.e_air_time),
         followed: !!r.e_followed, hasFile: !!r.has_file }));
   }
   // Every show's episodes that have an air time (specials left out), with the show's TMDB and TVDB ids and whether
