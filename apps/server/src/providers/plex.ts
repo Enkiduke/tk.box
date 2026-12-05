@@ -29,9 +29,9 @@ const communityHistory = z.object({data:z.object({user:z.object({watchHistory:z.
   pageInfo:z.object({hasNextPage:z.boolean(),endCursor:z.string().max(2048).nullish()})
 })})})});
 
-const accountSchema = z.object({ id: z.union([z.string(), z.number()]).transform(String), username: z.string().max(200).optional(), title: z.string().max(200).optional() });
+const accountSchema = z.object({ id: z.union([z.string(), z.number()]).transform(String), username: z.string().max(200).nullish(), title: z.string().max(200).nullish() });
 const pinSchema = z.object({ id: z.number().int(), code: z.string(), expiresIn: z.number().positive(), authToken: z.string().nullable().optional() });
-const resourceSchema = z.array(z.object({ clientIdentifier: z.string(), provides: z.string(), owned: z.boolean(), accessToken: z.string().min(1).optional() }));
+const resourceSchema = z.array(z.object({ clientIdentifier: z.string(), provides: z.string(), owned: z.boolean(), accessToken: z.string().nullish() }));
 const num = z.coerce.number().optional().catch(undefined), str = z.coerce.string().max(500).optional().catch(undefined);
 // Plex's now-playing list. Every field is optional: clients report what they can, and one odd value must not hide every stream.
 const sessionsSchema = z.object({ MediaContainer: z.object({ Metadata: z.array(z.object({

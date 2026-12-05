@@ -13,7 +13,7 @@ export function PlexSignIn({onSignedIn,children}:{onSignedIn:()=>void;children:R
     if(result.status==='authenticated'){setAuthUrl('');popup.current?.close();popup.current=null;onSignedIn();}
   }
   async function action(fn:()=>Promise<void>) {if(locking.current)return;locking.current=true;setBusy(true);setError('');try{await fn();}catch(e){setError((e as Error).message);}finally{locking.current=false;setBusy(false);}}
-  useEffect(()=>{if(!authUrl)return;let running=false;const timer=setInterval(()=>{if(running)return;running=true;void check().catch(e=>{if(e instanceof ApiClientError&&['AUTH_EXPIRED','PLEX_ACCESS_DENIED'].includes(e.code)){setAuthUrl('');setError(e.message);}}).finally(()=>{running=false;});},3000);return()=>clearInterval(timer);},[authUrl]);
+  useEffect(()=>{if(!authUrl)return;let running=false;const timer=setInterval(()=>{if(running)return;running=true;void check().catch(e=>{if(e instanceof ApiClientError&&e.code!=='POLL_TOO_FAST'){setAuthUrl('');setError(e.message);}}).finally(()=>{running=false;});},3000);return()=>clearInterval(timer);},[authUrl]);
   const start=()=>{
     if(locking.current)return;const opened=openPlexPopup();popup.current=opened;
     void action(async()=>{try{const result=await api<{authUrl:string}>('/auth/plex/start','POST');setAuthUrl(result.authUrl);if(opened&&!opened.closed)opened.location.href=result.authUrl;else popup.current=openPlexPopup(result.authUrl)??(window.open(result.authUrl,'_blank','noopener,noreferrer'),null);}catch(e){opened?.close();throw e;}});
